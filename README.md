@@ -8,8 +8,10 @@ Chop pines and hunt rabbits, wolves, bears and elk, and carry a ridiculous tower
 meat on your back. Keep the hearth burning, grill the meat, and feed the freezing survivors
 who queue up at your counter. Spend their coins on floor pads that unlock bigger packs
 (12 → 2,500 items), helpers who run the camp for you, and new lands. The finale is the giant
-polar bear Frostjaw, whose ground slams you can see coming and dodge. After the Thaw at hearth
-level 10 you can **Journey North** to found a colder camp with permanent bonuses. Each new
+polar bear Frostjaw, whose ground slams you can see coming and dodge. Beyond that are three more
+regions: **Whispering Pines** (giant forest and moose), **Crystal Caves** (glowing crystals that
+burn as super-fuel) and **Frozen Peak**, lair of the Yeti. After the Thaw at hearth level 15 you
+can **Journey North** to found a colder camp with permanent bonuses. Each new
 camp starts with a bigger pack and sells meat for more.
 
 Other features:
@@ -26,6 +28,7 @@ Other features:
 * **Quests:** three rotating goals with coin rewards.
 * **Ice fishing:** stand at the holes on the frozen lakes. Fish count double on the grill.
 * **Husky pup:** an unlock that heels beside you and fetches loose items into your stack.
+* **Fisher helpers** work the ice holes and bring fish to the grills.
 * No caps on the grills or the cooked-meat table: build a meat mountain.
 * The camp grows lanterns, banners, barrels and snowmen as the hearth levels up. Shadows follow
   the sun, the aurora comes out at night, and boots and axes change look as you upgrade them.
@@ -57,7 +60,7 @@ characters are all made for this project. See [DESIGN.md](DESIGN.md) for the res
 ### Balance is tested by a bot
 `cargo test --release bot_plays -- --nocapture` runs a greedy autoplayer through the whole
 game headless and prints a pacing report (every level-up and unlock with timestamps). CI runs it
-on every push. A full play-through currently takes the bot about 100 minutes.
+on every push. A full play-through to the Thaw currently takes the bot about 2 hours.
 
 ### Run locally
 ```sh

@@ -149,6 +149,11 @@ pub fn item(it: Item, o: Vec2, s: f32, rot: f32) {
                 }
             }
         }
+        Item::Crystal => {
+            gfx::poly_g(o, 6, 5.5 * s, 8.5 * s, rot.to_degrees() + 90.0, rgb(0.80, 0.98, 1.0), rgb(0.25, 0.70, 0.95));
+            gfx::poly_g(rp(-1.5, -2.0), 4, 2.0 * s, 3.5 * s, 45.0, WHITE, rgb(0.6, 0.9, 1.0));
+            gfx::glow(o, 9.0 * s, Color::new(0.4, 0.85, 1.0, 0.35));
+        }
         Item::Fish => {
             // tail
             let t0 = rp(9.0, 0.0);
@@ -512,6 +517,73 @@ pub fn beast(kind: Beast, o: Vec2, s: f32, face: f32, walk_t: f32, moving: bool,
                 }
             }
         }
+        Beast::Moose => {
+            shadow(o, s, 30.0, 8.0);
+            let fur = fl(rgb(0.36, 0.25, 0.17));
+            let dark = fl(rgb(0.22, 0.15, 0.10));
+            for (kx, ph) in [(-17.0, 0.0), (-10.0, 3.1), (11.0, 1.5), (18.0, 4.6)] {
+                let l = leg(ph);
+                line(o, s, kx * f, -26.0, kx * f + l * 0.6, -1.0, 3.6, dark);
+            }
+            ball(o, s, 0.0, -32.0, 27.0 * breathe, 13.5, fur);
+            ball(o, s, 4.0 * f, -42.0, 13.0, 7.0, fur);
+            line(o, s, 20.0 * f, -36.0, 27.0 * f, -46.0, 9.0, fur);
+            ball(o, s, 31.0 * f, -44.0, 9.0, 6.5, fur);
+            ball(o, s, 37.0 * f, -40.5, 5.0, 4.5, fl(rgb(0.30, 0.20, 0.14)));
+            circ(o, s, 31.0 * f, -47.0, 1.5, INK);
+            // palmate antlers
+            let ant = fl(rgb(0.92, 0.85, 0.66));
+            for side in [-1.0f32, 1.0] {
+                let bx = 26.0 * f + side * 5.0;
+                ball_rot(o, s, bx + side * 9.0, -60.0, 10.0, 4.5, side * 25.0, ant);
+                for k in 0..3 {
+                    let tx = bx + side * (4.0 + k as f32 * 5.0);
+                    tri(o, s, (tx - 1.5, -62.0), (tx + 1.5, -62.0), (tx + side * 1.0, -70.0), ant);
+                }
+                line(o, s, bx, -52.0, bx + side * 4.0, -58.0, 2.0, ant);
+            }
+            // beard (dewlap)
+            ball(o, s, 30.0 * f, -36.0, 2.5, 4.0, dark);
+        }
+        Beast::Yeti => {
+            let k = 2.3;
+            let s2 = s * k;
+            shadow(o, s2, 26.0, 9.0);
+            let fur = fl(rgb(0.95, 0.96, 1.0));
+            let shade = fl(rgb(0.70, 0.78, 0.92));
+            let face = fl(rgb(0.45, 0.62, 0.90));
+            let step = if moving { walk_t.sin() * 3.0 } else { 0.0 };
+            ball(o, s2, -8.0, -6.0 - step.max(0.0), 7.0, 6.0, shade);
+            ball(o, s2, 8.0, -6.0 - (-step).max(0.0), 7.0, 6.0, shade);
+            ball(o, s2, 0.0, -26.0, 19.0 * breathe, 21.0, shade);
+            ball(o, s2, -1.5 * f, -28.0, 17.0, 19.0, fur);
+            // shaggy fringe
+            for i in 0..7 {
+                let x = -15.0 + i as f32 * 5.0;
+                tri(o, s2, (x - 3.0, -12.0), (x + 3.0, -12.0), (x, -6.0), fur);
+            }
+            // arms (raised during a swipe)
+            let up = swipe * 14.0;
+            ball_rot(o, s2, -19.0, -26.0 - up, 6.5, 13.0, 20.0, shade);
+            ball_rot(o, s2, 19.0, -26.0 - up, 6.5, 13.0, -20.0, fur);
+            // head
+            ball(o, s2, 2.0 * f, -48.0, 12.0, 11.0, fur);
+            ball(o, s2, 4.0 * f, -46.0, 8.0, 7.0, face);
+            for side in [-1.0f32, 1.0] {
+                tri3(o, s2, (side * 8.0, -54.0), (side * 11.0, -52.0), (side * 15.0, -64.0), fl(rgb(0.75, 0.72, 0.65)), fl(rgb(0.85, 0.82, 0.75)), fl(rgb(0.98, 0.96, 0.9)));
+            }
+            for ex in [1.5f32, 6.5] {
+                circ(o, s2, ex * f, -48.0, 1.6, rgb(0.6, 0.95, 1.0));
+                gfx::glow(at(o, s2, ex * f, -48.0), 5.0 * s2, Color::new(0.5, 0.9, 1.0, 0.6));
+            }
+            ell(o, s2, 4.0 * f, -42.5, 3.5, 1.4 + swipe * 1.5, INK);
+            if swipe > 0.0 {
+                for i in 0..3 {
+                    let y = -40.0 + i as f32 * 7.0;
+                    line(o, s2, 22.0 * f, y, 34.0 * f, y + 8.0, 2.0, alpha(WHITE, swipe));
+                }
+            }
+        }
         Beast::Elk => {
             shadow(o, s, 22.0, 6.0);
             let fur = fl(rgb(0.60, 0.43, 0.28));
@@ -858,6 +930,11 @@ pub fn icon(kind: Icon, c: Vec2, r: f32, t: f32) {
             tri3(o, s, (-11.0, 8.0), (11.0, 8.0), (0.0, -10.0), rgb(0.7, 0.35, 0.22), rgb(0.95, 0.55, 0.38), rgb(0.95, 0.55, 0.38));
             tri(o, s, (-3.0, 8.0), (3.0, 8.0), (0.0, -1.0), rgb(1.0, 0.85, 0.45));
         }
+        Icon::Fisher => {
+            item(Item::Fish, at(o, s, -1.0, 4.0), s * 0.95, -0.3);
+            line(o, s, 5.0, 10.0, 9.0, -10.0, 1.6, BARK_LIGHT);
+            line(o, s, 9.0, -10.0, 2.0, 0.0, 0.6, WHITE);
+        }
         Icon::Pet => {
             ball(o, s, 0.0, 2.0, 9.0, 7.5, rgb(0.62, 0.66, 0.74));
             ball(o, s, 0.0, 4.0, 5.5, 4.5, WHITE);
@@ -1135,4 +1212,31 @@ pub fn hand(o: Vec2, r: f32, press: f32) {
         gfx::ball(o + vec2(x, y) * s * k, 1.9 * s, 2.4 * s, darken(skin, 0.95));
     }
     gfx::rrect(o.x - 1.9 * s * k, o.y - 1.0 * s, 3.8 * s * k, 2.6 * s, 1.5 * s, rgb(1.0, 0.92, 0.88), rgb(1.0, 0.9, 0.85));
+}
+
+
+/// Glowing ice-crystal cluster (mined for super-fuel).
+pub fn crystal_node(o: Vec2, s: f32, alive: bool, shake: f32, t: f32, pop: f32) {
+    let sx = (t * 50.0).sin() * shake * 2.5;
+    let o = vec2(o.x + sx * s, o.y);
+    if !alive {
+        shadow(o, s, 12.0, 4.0);
+        for (x, h) in [(-6.0, 6.0), (2.0, 9.0), (8.0, 5.0)] {
+            tri3(o, s, (x - 3.0, 0.0), (x + 3.0, 0.0), (x, -h), rgb(0.45, 0.70, 0.88), rgb(0.35, 0.60, 0.80), rgb(0.75, 0.92, 1.0));
+        }
+        return;
+    }
+    let k = (1.0 - pop * 0.5) * 1.45;
+    shadow(o, s, 26.0 * k, 8.0 * k);
+    let glow = 0.6 + 0.4 * (t * 2.0 + o.x * 0.01).sin();
+    gfx::glow(at(o, s, 0.0, -18.0 * k), 40.0 * s * k, Color::new(0.35, 0.85, 1.0, 0.30 * glow));
+    let shards = [(-14.0, 22.0, -12.0), (-5.0, 38.0, -4.0), (5.0, 30.0, 6.0), (13.0, 20.0, 14.0), (0.0, 16.0, 0.0)];
+    for (x, h, lean) in shards {
+        let (x, h, lean) = (x * k, h * k, lean * 0.4 * k);
+        let w = 5.5 * k;
+        tri3(o, s, (x - w, 0.0), (x, 0.0), (x + lean, -h), rgb(0.12, 0.45, 0.85), rgb(0.25, 0.65, 0.98), rgb(0.75, 0.95, 1.0));
+        tri3(o, s, (x, 0.0), (x + w, 0.0), (x + lean, -h), rgb(0.35, 0.80, 1.0), rgb(0.20, 0.58, 0.92), rgb(0.92, 1.0, 1.0));
+    }
+    gfx::glint(at(o, s, -4.0 * k, -32.0 * k), 7.0 * s, Color::new(1.0, 1.0, 1.0, 0.5 + 0.5 * glow));
+    ball(o, s, -10.0 * k, -2.0, 9.0 * k, 2.6, SNOW);
 }

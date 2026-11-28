@@ -586,7 +586,7 @@ impl Renderer {
                     sources.push((gr.pos + vec2(26.0, -10.0), 58.0));
                 }
             }
-            for (k, pos) in [(WKind::Lumber, LUMBER_HUT), (WKind::Hunter, HUNTER_LODGE), (WKind::Runner, RUNNER_SHACK), (WKind::Miner, MINER_HUT)] {
+            for (k, pos) in [(WKind::Lumber, LUMBER_HUT), (WKind::Hunter, HUNTER_LODGE), (WKind::Runner, RUNNER_SHACK), (WKind::Miner, MINER_HUT), (WKind::Fisher, FISHER_HUT)] {
                 if g.workers.iter().any(|w| w.kind == k) {
                     sources.push((pos + vec2(23.0, -6.0), 82.0));
                 }
@@ -636,7 +636,7 @@ impl Renderer {
         // snow falls off trees when they are hit
         let mut falls: Vec<Vec2> = Vec::new();
         for n in &g.nodes {
-            if n.shake > 0.93 && n.kind != NodeKind::CoalRock {
+            if n.shake > 0.93 && !n.kind.is_rock() {
                 falls.push(n.pos);
             }
         }
@@ -793,7 +793,7 @@ impl Renderer {
                 gfx::light(self.w2s(gr.pos + vec2(0.0, -26.0)), 110.0 * s, Color::new(1.0, 0.5, 0.15, 0.45 * k));
             }
         }
-        for (kind, pos) in [(WKind::Lumber, LUMBER_HUT), (WKind::Hunter, HUNTER_LODGE), (WKind::Runner, RUNNER_SHACK), (WKind::Miner, MINER_HUT)] {
+        for (kind, pos) in [(WKind::Lumber, LUMBER_HUT), (WKind::Hunter, HUNTER_LODGE), (WKind::Runner, RUNNER_SHACK), (WKind::Miner, MINER_HUT), (WKind::Fisher, FISHER_HUT)] {
             if g.workers.iter().any(|w| w.kind == kind) {
                 gfx::light(self.w2s(pos + vec2(25.0, -20.0)), 120.0 * s, Color::new(1.0, 0.7, 0.35, 0.45 * k));
             }
@@ -828,8 +828,16 @@ impl Renderer {
             }
         }
         for a in &g.animals {
-            if a.alive && a.kind == Beast::Boss {
+            if a.alive && a.kind.is_boss() {
                 gfx::light(self.w2s(a.pos + vec2(0.0, -60.0)), 260.0 * s, Color::new(0.4, 0.75, 1.0, 0.35 * k));
+            }
+        }
+        for n in &g.nodes {
+            if n.kind == NodeKind::Crystal && n.alive() {
+                let sp = self.w2s(n.pos);
+                if self.on_screen(sp, 120.0 * s) {
+                    gfx::light(sp - vec2(0.0, 20.0 * s), 110.0 * s, Color::new(0.35, 0.85, 1.0, 0.35 * k));
+                }
             }
         }
         for p in &self.particles {
@@ -881,7 +889,17 @@ impl Renderer {
         }
         let _ = ts;
         // zone tints
-        let tints = [None, Some(Color::new(0.70, 0.82, 0.95, 0.20)), Some(Color::new(0.55, 0.58, 0.68, 0.18)), Some(Color::new(0.65, 0.80, 0.85, 0.18)), Some(Color::new(0.95, 0.90, 0.78, 0.16)), Some(Color::new(0.60, 0.78, 1.0, 0.26))];
+        let tints = [
+            None,
+            Some(Color::new(0.70, 0.82, 0.95, 0.20)),
+            Some(Color::new(0.55, 0.58, 0.68, 0.18)),
+            Some(Color::new(0.65, 0.80, 0.85, 0.18)),
+            Some(Color::new(0.95, 0.90, 0.78, 0.16)),
+            Some(Color::new(0.60, 0.78, 1.0, 0.26)),
+            Some(Color::new(0.62, 0.82, 0.70, 0.20)),
+            Some(Color::new(0.55, 0.85, 1.0, 0.24)),
+            Some(Color::new(0.88, 0.90, 0.98, 0.30)),
+        ];
         for (i, tint) in tints.iter().enumerate() {
             if let Some(c) = tint {
                 let r = zone_rect(i);
@@ -1049,6 +1067,7 @@ impl Renderer {
             (WKind::Hunter, HUNTER_LODGE, Icon::Hunter, Color::new(0.30, 0.50, 0.32, 1.0)),
             (WKind::Runner, RUNNER_SHACK, Icon::Runner, Color::new(0.26, 0.44, 0.76, 1.0)),
             (WKind::Miner, MINER_HUT, Icon::Miner, Color::new(0.50, 0.46, 0.44, 1.0)),
+            (WKind::Fisher, FISHER_HUT, Icon::Fisher, Color::new(0.20, 0.55, 0.62, 1.0)),
         ];
         for (k, pos, ic, col) in huts {
             if g.workers.iter().any(|w| w.kind == k) {
@@ -1101,6 +1120,7 @@ impl Renderer {
                             }
                         }
                         NodeKind::CoalRock => art::coal_rock(sp, s, n.alive(), n.shake, t, n.pop),
+                        NodeKind::Crystal => art::crystal_node(sp, s, n.alive(), n.shake, t, n.pop),
                     }
                 }
                 D::Animal(i) => {
@@ -1422,7 +1442,7 @@ impl Renderer {
             if !self.on_screen(sp, 100.0) {
                 continue;
             }
-            let boss = a.kind == Beast::Boss;
+            let boss = a.kind.is_boss();
             if a.hp < a.kind.hp() {
                 let k = if boss { 2.2 } else { 1.0 };
                 let w = 40.0 * k * s;
@@ -1430,7 +1450,8 @@ impl Renderer {
                 bar(sp.x - w / 2.0, y, w, 7.0 * s.max(0.8), a.hp / a.kind.hp(), Color::new(0.95, 0.3, 0.3, 1.0));
             }
             if boss {
-                self.text("FROSTJAW", sp.x, sp.y - 150.0 * s, 17.0 * ts, Color::new(0.85, 0.95, 1.0, 1.0), 0.5, true);
+                let name = if a.kind == Beast::Yeti { "THE YETI" } else { "FROSTJAW" };
+                self.text(name, sp.x, sp.y - 160.0 * s, 17.0 * ts, Color::new(0.85, 0.95, 1.0, 1.0), 0.5, true);
             }
         }
         // survivor wants
@@ -1982,6 +2003,7 @@ pub fn worker_look(k: WKind) -> (Look, Tool) {
         WKind::Lumber => (Look { coat: Color::new(0.20, 0.50, 0.30, 1.0), trim: Color::new(0.95, 0.92, 0.85, 1.0), hat: Color::new(0.85, 0.20, 0.20, 1.0), skin: Color::new(0.95, 0.76, 0.60, 1.0), scarf: Color::new(0.85, 0.20, 0.20, 1.0) }, Tool::Axe),
         WKind::Hunter => (Look { coat: Color::new(0.52, 0.36, 0.20, 1.0), trim: Color::new(0.90, 0.85, 0.75, 1.0), hat: Color::new(0.35, 0.25, 0.15, 1.0), skin: Color::new(0.78, 0.56, 0.40, 1.0), scarf: Color::new(0.35, 0.50, 0.30, 1.0) }, Tool::Bow),
         WKind::Runner => (Look { coat: Color::new(0.20, 0.45, 0.85, 1.0), trim: Color::new(0.95, 0.95, 1.0, 1.0), hat: Color::new(1.0, 1.0, 1.0, 1.0), skin: Color::new(1.0, 0.84, 0.70, 1.0), scarf: Color::new(1.0, 0.80, 0.20, 1.0) }, Tool::None),
+        WKind::Fisher => (Look { coat: Color::new(0.18, 0.55, 0.60, 1.0), trim: Color::new(0.95, 0.92, 0.85, 1.0), hat: Color::new(1.0, 0.82, 0.20, 1.0), skin: Color::new(0.92, 0.72, 0.56, 1.0), scarf: Color::new(0.95, 0.45, 0.20, 1.0) }, Tool::None),
         WKind::Miner => (Look { coat: Color::new(0.85, 0.62, 0.15, 1.0), trim: Color::new(0.55, 0.55, 0.60, 1.0), hat: Color::new(0.60, 0.60, 0.65, 1.0), skin: Color::new(0.60, 0.42, 0.30, 1.0), scarf: Color::new(0.30, 0.30, 0.35, 1.0) }, Tool::Pick),
     }
 }

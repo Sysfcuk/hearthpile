@@ -362,7 +362,7 @@ async fn main() {
                     // dev: jump to the Thaw with enough coins for the Journey North
                     game.hearth.level = sim::MAX_LEVEL;
                     game.thaw = true;
-                    game.coins += 100_000;
+                    game.coins += 1_000_000;
                 }
                 if renderer.hitstop > 0.0 {
                     renderer.hitstop -= dt;

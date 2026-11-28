@@ -14,10 +14,11 @@ pub enum Item {
     Cooked,
     Coal,
     Fish,
+    Crystal,
 }
 
 impl Item {
-    pub const ALL: [Item; 5] = [Item::Log, Item::Raw, Item::Cooked, Item::Coal, Item::Fish];
+    pub const ALL: [Item; 6] = [Item::Log, Item::Raw, Item::Cooked, Item::Coal, Item::Fish, Item::Crystal];
     /// Goes on the grill (fish counts double).
     pub fn grillable(self) -> bool {
         matches!(self, Item::Raw | Item::Fish)
@@ -26,6 +27,7 @@ impl Item {
         match self {
             Item::Log => 1.0,
             Item::Coal => 4.0,
+            Item::Crystal => 12.0,
             _ => 0.0,
         }
     }
@@ -36,6 +38,7 @@ impl Item {
             Item::Cooked => 'C',
             Item::Coal => 'K',
             Item::Fish => 'F',
+            Item::Crystal => 'Y',
         }
     }
     pub fn from_code(c: char) -> Option<Item> {
@@ -53,7 +56,8 @@ pub fn stack_cols(n: usize) -> usize {
         0..=40 => 1,
         41..=160 => 2,
         161..=600 => 3,
-        _ => 4,
+        601..=2600 => 4,
+        _ => 6,
     }
 }
 pub fn stack_rows(n: usize) -> usize {
@@ -103,14 +107,18 @@ pub struct ZoneDef {
     pub level: u8,
 }
 
-pub const ZONES: [ZoneDef; 6] = [
+pub const ZONES: [ZoneDef; 9] = [
     ZoneDef { name: "Camp", r: (-800.0, -700.0, 800.0, 500.0), level: 1 },
     ZoneDef { name: "Wolf Woods", r: (-800.0, -1500.0, 800.0, -700.0), level: 2 },
     ZoneDef { name: "Coal Ridge", r: (800.0, -700.0, 1600.0, 500.0), level: 3 },
     ZoneDef { name: "Bear Valley", r: (-1600.0, -700.0, -800.0, 500.0), level: 4 },
     ZoneDef { name: "Elk Flats", r: (-800.0, 500.0, 800.0, 1300.0), level: 6 },
     ZoneDef { name: "Frostjaw's Den", r: (800.0, -1500.0, 1600.0, -700.0), level: 8 },
+    ZoneDef { name: "Whispering Pines", r: (-1600.0, 500.0, -800.0, 1300.0), level: 9 },
+    ZoneDef { name: "Crystal Caves", r: (800.0, 500.0, 1600.0, 1300.0), level: 11 },
+    ZoneDef { name: "Frozen Peak", r: (-1600.0, -1500.0, -800.0, -700.0), level: 13 },
 ];
+pub const NZ: usize = 9;
 pub const WORLD: (f32, f32, f32, f32) = (-1600.0, -1500.0, 1600.0, 1300.0);
 
 pub fn zone_rect(i: usize) -> Rect {
@@ -126,13 +134,13 @@ pub const QUEUE0: Vec2 = vec2(320.0, 34.0);
 pub const LUMBER_HUT: Vec2 = vec2(-540.0, 300.0);
 pub const HUNTER_LODGE: Vec2 = vec2(-540.0, 420.0);
 pub const RUNNER_SHACK: Vec2 = vec2(-130.0, 420.0);
-pub const MINER_HUT: Vec2 = vec2(650.0, 370.0);
-pub const TENT0: Vec2 = vec2(330.0, 250.0);
+pub const MINER_HUT: Vec2 = vec2(700.0, -170.0);
+pub const FISHER_HUT: Vec2 = vec2(-540.0, 170.0);
 
 pub fn tent_pos(i: usize) -> Vec2 {
     let col = i % 5;
     let row = i / 5;
-    TENT0 + vec2(col as f32 * 88.0 + (row % 2) as f32 * 30.0, row as f32 * 70.0)
+    vec2(300.0 + col as f32 * 72.0 + (row % 2) as f32 * 30.0, 250.0 + row as f32 * 60.0)
 }
 
 /// Frozen lakes (centre x, y, radius x, y). Each has a fishing hole in the middle.
@@ -168,13 +176,13 @@ pub const PAD_HALF: f32 = 34.0;
 
 // ───────────────────────────── balance tables ─────────────────────────────
 
-pub const PACK: [usize; 7] = [12, 25, 60, 150, 400, 1000, 2500];
+pub const PACK: [usize; 8] = [12, 25, 60, 150, 400, 1000, 2500, 6000];
 pub const SPEED: [f32; 4] = [200.0, 235.0, 272.0, 318.0];
 pub const AXE_DMG: [i32; 4] = [1, 2, 3, 6];
 pub const SWING: [f32; 4] = [0.40, 0.34, 0.28, 0.22];
-pub const XP_NEED: [u64; 9] = [30, 110, 300, 750, 1600, 2900, 4600, 6800, 9400];
-pub const PRICE: [u64; 10] = [3, 4, 5, 7, 9, 12, 16, 21, 28, 36];
-pub const MAX_LEVEL: u8 = 10;
+pub const XP_NEED: [u64; 14] = [30, 110, 300, 750, 1600, 2900, 4600, 6800, 9400, 11000, 12500, 14000, 15500, 17000];
+pub const PRICE: [u64; 15] = [3, 4, 5, 7, 9, 12, 16, 21, 28, 36, 46, 58, 72, 90, 110];
+pub const MAX_LEVEL: u8 = 15;
 
 pub fn fuel_cap(level: u8) -> f32 {
     30.0 + 15.0 * level as f32
@@ -186,7 +194,7 @@ pub fn warm_radius(level: u8) -> f32 {
     150.0 + 22.0 * level as f32
 }
 pub fn price(level: u8) -> u64 {
-    PRICE[(level as usize).clamp(1, 10) - 1]
+    PRICE[(level as usize).clamp(1, PRICE.len()) - 1]
 }
 
 // ───────────────────────────── beasts & nodes ─────────────────────────────
@@ -198,9 +206,14 @@ pub enum Beast {
     Bear,
     Elk,
     Boss,
+    Moose,
+    Yeti,
 }
 
 impl Beast {
+    pub fn is_boss(self) -> bool {
+        matches!(self, Beast::Boss | Beast::Yeti)
+    }
     pub fn hp(self) -> f32 {
         match self {
             Beast::Rabbit => 1.0,
@@ -208,6 +221,8 @@ impl Beast {
             Beast::Bear => 14.0,
             Beast::Elk => 7.0,
             Beast::Boss => 320.0,
+            Beast::Moose => 22.0,
+            Beast::Yeti => 650.0,
         }
     }
     pub fn meat(self) -> u32 {
@@ -217,6 +232,8 @@ impl Beast {
             Beast::Bear => 16,
             Beast::Elk => 10,
             Beast::Boss => 300,
+            Beast::Moose => 22,
+            Beast::Yeti => 450,
         }
     }
     pub fn speed(self) -> f32 {
@@ -226,6 +243,8 @@ impl Beast {
             Beast::Bear => 45.0,
             Beast::Elk => 60.0,
             Beast::Boss => 35.0,
+            Beast::Moose => 52.0,
+            Beast::Yeti => 32.0,
         }
     }
     pub fn radius(self) -> f32 {
@@ -235,13 +254,15 @@ impl Beast {
             Beast::Bear => 28.0,
             Beast::Elk => 22.0,
             Beast::Boss => 62.0,
+            Beast::Moose => 28.0,
+            Beast::Yeti => 66.0,
         }
     }
     /// Reach of a swipe (beyond body radius + player radius).
     pub fn reach(self) -> f32 {
         match self {
-            Beast::Boss => 34.0,
-            Beast::Bear => 22.0,
+            Beast::Boss | Beast::Yeti => 36.0,
+            Beast::Bear | Beast::Moose => 22.0,
             _ => 16.0,
         }
     }
@@ -251,6 +272,8 @@ impl Beast {
             Beast::Wolf => 2,
             Beast::Bear => 5,
             Beast::Boss => 25,
+            Beast::Moose => 4,
+            Beast::Yeti => 30,
             _ => 0,
         }
     }
@@ -283,6 +306,7 @@ pub enum NodeKind {
     Pine,
     BigPine,
     CoalRock,
+    Crystal,
 }
 
 impl NodeKind {
@@ -291,6 +315,7 @@ impl NodeKind {
             NodeKind::Pine => 3,
             NodeKind::BigPine => 6,
             NodeKind::CoalRock => 5,
+            NodeKind::Crystal => 8,
         }
     }
     pub fn per_hp(self) -> u32 {
@@ -302,6 +327,7 @@ impl NodeKind {
     pub fn item(self) -> Item {
         match self {
             NodeKind::CoalRock => Item::Coal,
+            NodeKind::Crystal => Item::Crystal,
             _ => Item::Log,
         }
     }
@@ -310,6 +336,7 @@ impl NodeKind {
             NodeKind::Pine => 14.0,
             NodeKind::BigPine => 20.0,
             NodeKind::CoalRock => 24.0,
+            NodeKind::Crystal => 35.0,
         }
     }
     pub fn radius(self) -> f32 {
@@ -317,7 +344,11 @@ impl NodeKind {
             NodeKind::Pine => 14.0,
             NodeKind::BigPine => 20.0,
             NodeKind::CoalRock => 24.0,
+            NodeKind::Crystal => 20.0,
         }
+    }
+    pub fn is_rock(self) -> bool {
+        matches!(self, NodeKind::CoalRock | NodeKind::Crystal)
     }
 }
 
@@ -344,6 +375,7 @@ pub enum WKind {
     Hunter,
     Runner,
     Miner,
+    Fisher,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -373,6 +405,7 @@ pub enum Icon {
     Zone,
     Journey,
     Pet,
+    Fisher,
 }
 
 pub struct PadDef {
@@ -398,8 +431,9 @@ const AXE_PAD: (f32, f32) = (120.0, 190.0);
 const LUMBER_PAD: (f32, f32) = (-440.0, 320.0);
 const HUNTER_PAD: (f32, f32) = (-440.0, 440.0);
 const RUNNER_PAD: (f32, f32) = (-40.0, 420.0);
-const MINER_PAD: (f32, f32) = (560.0, 420.0);
+const MINER_PAD: (f32, f32) = (610.0, -150.0);
 const TENT_PAD: (f32, f32) = (230.0, 300.0);
+const FISHER_PAD: (f32, f32) = (-440.0, 190.0);
 
 pub const PADS: &[PadDef] = &[
     pad!("pack1", "Bigger Pack", Pack, PACK_PAD.0, PACK_PAD.1, 25, &[], 1, Effect::Pack(1)),
@@ -436,7 +470,15 @@ pub const PADS: &[PadDef] = &[
     pad!("tent4", "Snow Town", Tent, TENT_PAD.0, TENT_PAD.1, 15000, &["tent3"], 7, Effect::Tent(15)),
     pad!("zone5", "Frostjaw's Den", Zone, 740.0, -1100.0, 20000, &["zone4"], 8, Effect::Zone(5)),
     pad!("pack6", "Ridiculous Pack", Pack, PACK_PAD.0, PACK_PAD.1, 40000, &["pack5"], 9, Effect::Pack(6)),
-    pad!("journey", "Journey North", Journey, 0.0, -230.0, 30000, &[], 10, Effect::NewCamp),
+    pad!("fisher1", "Fisher", Fisher, FISHER_PAD.0, FISHER_PAD.1, 700, &["zone1", "hunter1"], 3, Effect::Worker(WKind::Fisher)),
+    pad!("fisher2", "Fisher II", Fisher, FISHER_PAD.0, FISHER_PAD.1, 6000, &["fisher1"], 7, Effect::Worker(WKind::Fisher)),
+    pad!("zone6", "Whispering Pines", Zone, -740.0, 900.0, 60000, &["zone5"], 9, Effect::Zone(6)),
+    pad!("tent5", "Snow City", Tent, TENT_PAD.0, TENT_PAD.1, 150000, &["tent4"], 10, Effect::Tent(18)),
+    pad!("zone7", "Crystal Caves", Zone, 1200.0, 440.0, 250000, &["zone6"], 11, Effect::Zone(7)),
+    pad!("pack7", "Legendary Pack", Pack, PACK_PAD.0, PACK_PAD.1, 400000, &["pack6"], 12, Effect::Pack(7)),
+    pad!("miner3", "Crystal Miner", Miner, MINER_PAD.0, MINER_PAD.1, 300000, &["miner2", "zone7"], 12, Effect::Worker(WKind::Miner)),
+    pad!("zone8", "Frozen Peak", Zone, -740.0, -1100.0, 600000, &["zone7"], 13, Effect::Zone(8)),
+    pad!("journey", "Journey North", Journey, 0.0, -230.0, 500000, &[], 15, Effect::NewCamp),
     pad!("husky", "Husky Pup", Pet, 320.0, -110.0, 250, &["pack1"], 2, Effect::Pet),
 ];
 
@@ -722,7 +764,7 @@ pub struct Game {
     pub workers: Vec<Worker>,
     pub pad_paid: Vec<u64>,
     pub pad_done: Vec<bool>,
-    pub zones: [bool; 6],
+    pub zones: [bool; NZ],
     pub pack_lv: usize,
     pub boots_lv: usize,
     pub axe_lv: usize,
@@ -782,6 +824,12 @@ impl Game {
         place(&mut rng, &mut nodes, NodeKind::BigPine, Rect::new(-1570.0, -670.0, 720.0, 1120.0), 24, 3);
         place(&mut rng, &mut nodes, NodeKind::BigPine, Rect::new(-780.0, 560.0, 1560.0, 720.0), 14, 4);
         place(&mut rng, &mut nodes, NodeKind::Pine, Rect::new(-780.0, 560.0, 1560.0, 720.0), 10, 4);
+        place(&mut rng, &mut nodes, NodeKind::BigPine, Rect::new(-1570.0, 530.0, 740.0, 740.0), 24, 6);
+        place(&mut rng, &mut nodes, NodeKind::Pine, Rect::new(-1570.0, 530.0, 740.0, 740.0), 8, 6);
+        place(&mut rng, &mut nodes, NodeKind::Crystal, Rect::new(840.0, 540.0, 720.0, 720.0), 16, 7);
+        place(&mut rng, &mut nodes, NodeKind::CoalRock, Rect::new(840.0, 540.0, 720.0, 720.0), 6, 7);
+        place(&mut rng, &mut nodes, NodeKind::CoalRock, Rect::new(-1570.0, -1470.0, 740.0, 740.0), 10, 8);
+        place(&mut rng, &mut nodes, NodeKind::BigPine, Rect::new(-1570.0, -1470.0, 740.0, 740.0), 10, 8);
 
         let spawn = |rng: &mut Rng, animals: &mut Vec<Animal>, kind: Beast, area: Rect, n: usize| {
             for _ in 0..n {
@@ -817,6 +865,12 @@ impl Game {
         spawn(&mut rng, &mut animals, Beast::Rabbit, Rect::new(-760.0, 560.0, 1520.0, 700.0), 5);
         spawn(&mut rng, &mut animals, Beast::Bear, Rect::new(850.0, -1450.0, 700.0, 300.0), 2);
         spawn(&mut rng, &mut animals, Beast::Boss, Rect::new(1100.0, -1250.0, 250.0, 250.0), 1);
+        spawn(&mut rng, &mut animals, Beast::Moose, Rect::new(-1560.0, 540.0, 720.0, 720.0), 5);
+        spawn(&mut rng, &mut animals, Beast::Wolf, Rect::new(-1560.0, 540.0, 720.0, 720.0), 3);
+        spawn(&mut rng, &mut animals, Beast::Wolf, Rect::new(850.0, 550.0, 700.0, 700.0), 5);
+        spawn(&mut rng, &mut animals, Beast::Elk, Rect::new(850.0, 550.0, 700.0, 700.0), 3);
+        spawn(&mut rng, &mut animals, Beast::Bear, Rect::new(-1560.0, -1460.0, 720.0, 720.0), 3);
+        spawn(&mut rng, &mut animals, Beast::Yeti, Rect::new(-1320.0, -1260.0, 220.0, 220.0), 1);
 
         Game {
             rng,
@@ -856,7 +910,7 @@ impl Game {
             workers: Vec::new(),
             pad_paid: vec![0; PADS.len()],
             pad_done: vec![false; PADS.len()],
-            zones: [true, false, false, false, false, false],
+            zones: [true, false, false, false, false, false, false, false, false],
             pack_lv: 0,
             boots_lv: 0,
             axe_lv: 0,
@@ -908,7 +962,7 @@ impl Game {
         for w in &self.workers {
             work += match w.kind {
                 WKind::Runner => 0.35,
-                WKind::Hunter => 0.15,
+                WKind::Hunter | WKind::Fisher => 0.15,
                 _ => 0.04,
             };
         }
@@ -977,7 +1031,7 @@ impl Game {
         self.pad_visible(i) && self.hearth.level >= PADS[i].level
     }
     pub fn in_unlocked(&self, p: Vec2) -> bool {
-        (0..6).any(|i| self.zones[i] && zone_rect(i).contains(p))
+        (0..NZ).any(|i| self.zones[i] && zone_rect(i).contains(p))
     }
     pub fn queue_len(&self) -> usize {
         self.survivors.iter().filter(|s| matches!(s.state, SState::Walking | SState::Queue)).count()
@@ -1113,7 +1167,7 @@ impl Game {
 
     fn random_wild_spot(&mut self, min_d: f32, max_d: f32) -> Option<Vec2> {
         for _ in 0..40 {
-            let z = self.rng.int(6) as usize;
+            let z = self.rng.int(NZ as u32) as usize;
             if !self.zones[z] {
                 continue;
             }
@@ -1403,6 +1457,9 @@ impl Game {
         if self.workers.iter().any(|w| w.kind == WKind::Runner) {
             v.push((RUNNER_SHACK, 40.0));
         }
+        if self.workers.iter().any(|w| w.kind == WKind::Fisher) {
+            v.push((FISHER_HUT, 44.0));
+        }
         if self.workers.iter().any(|w| w.kind == WKind::Miner) {
             v.push((MINER_HUT, 44.0));
         }
@@ -1544,7 +1601,7 @@ impl Game {
         a.hp -= dmg;
         a.flash = 1.0;
         let push = (a.pos - from).normalize_or_zero();
-        if a.kind != Beast::Boss {
+        if !a.kind.is_boss() {
             a.vel += push * 120.0;
         }
         let pos = a.pos;
@@ -1555,7 +1612,8 @@ impl Game {
             a.windup = 0.0;
             a.respawn = match kind {
                 Beast::Boss => 240.0,
-                Beast::Bear => 30.0,
+                Beast::Yeti => 300.0,
+                Beast::Bear | Beast::Moose => 30.0,
                 _ => 12.0,
             };
         }
@@ -1563,9 +1621,16 @@ impl Game {
         self.fx.push(Fx::Puff(pos, Color::new(1.0, 1.0, 1.0, 1.0), 3));
         if dead {
             self.stats.kills += 1;
-            if kind == Beast::Boss {
+            if kind.is_boss() {
                 self.stats.boss_kills += 1;
-                self.fx.push(Fx::Toast("FROSTJAW DEFEATED!".into(), "A mountain of meat!".into()));
+                if kind == Beast::Yeti {
+                    self.fx.push(Fx::Toast("THE YETI FALLS!".into(), "Crystals and a mountain of meat!".into()));
+                    for _ in 0..24 {
+                        self.spawn_pickup(pos, Item::Crystal, 0.3);
+                    }
+                } else {
+                    self.fx.push(Fx::Toast("FROSTJAW DEFEATED!".into(), "A mountain of meat!".into()));
+                }
                 self.fx.push(Fx::Shake(1.0));
                 self.fx.push(Fx::Vibrate(300));
                 self.snd(Snd::Roar);
@@ -1852,6 +1917,7 @@ impl Game {
                     WKind::Hunter => HUNTER_LODGE,
                     WKind::Runner => RUNNER_SHACK,
                     WKind::Miner => MINER_HUT,
+                    WKind::Fisher => FISHER_HUT,
                 };
                 self.workers.push(Worker {
                     kind: k,
@@ -1890,6 +1956,7 @@ impl Game {
                 Effect::Worker(WKind::Hunter) => "A hunter brings meat to the grills".into(),
                 Effect::Worker(WKind::Runner) => "A runner serves cooked meat".into(),
                 Effect::Worker(WKind::Miner) => "A miner brings coal to the hearth".into(),
+                Effect::Worker(WKind::Fisher) => "A fisher brings fish to the grills".into(),
                 Effect::Tent(n) => format!("Room for {n} more residents"),
                 Effect::Zone(_) => "New land to explore!".into(),
                 Effect::NewCamp => "A colder land awaits...".into(),
@@ -2101,7 +2168,7 @@ impl Game {
                 Beast::Wolf | Beast::Bear if dist < 170.0 && player_in => {
                     desired = to_p.normalize_or_zero() * speed;
                 }
-                Beast::Boss if dist < 260.0 && player_in => {
+                Beast::Boss | Beast::Yeti if dist < 260.0 && player_in => {
                     desired = to_p.normalize_or_zero() * speed;
                 }
                 _ => {
@@ -2149,7 +2216,7 @@ impl Game {
                     swipes.push((if hit { amount } else { 0 }, a.kind, a.attack, a.pos));
                 }
             } else if k > 0 && player_in {
-                if a.kind == Beast::Boss && a.slam_cd <= 0.0 && dist < SLAM_R * 0.9 {
+                if a.kind.is_boss() && a.slam_cd <= 0.0 && dist < SLAM_R * 0.9 {
                     a.attack = 1;
                     a.windup_max = 1.3;
                     a.windup = a.windup_max;
@@ -2159,12 +2226,12 @@ impl Game {
                 } else if dist < a.kind.radius() + PLAYER_R + a.kind.reach() * 0.6 && a.swipe_cd <= 0.0 {
                     a.attack = 0;
                     a.windup_max = match a.kind {
-                        Beast::Boss => 0.75,
-                        Beast::Bear => 0.65,
+                        Beast::Boss | Beast::Yeti => 0.75,
+                        Beast::Bear | Beast::Moose => 0.65,
                         _ => 0.5,
                     };
                     a.windup = a.windup_max;
-                    a.swipe_cd = if a.kind == Beast::Boss { 2.0 } else { 2.4 };
+                    a.swipe_cd = if a.kind.is_boss() { 2.0 } else { 2.4 };
                 }
             }
         }
@@ -2185,7 +2252,7 @@ impl Game {
                 }
                 continue;
             }
-            if kind == Beast::Boss {
+            if kind.is_boss() {
                 self.snd(Snd::Roar);
             }
             self.player.hurt = 0.4;
@@ -2218,20 +2285,22 @@ impl Game {
             let load = self.workers[wi].stack.len() + self.inbound_worker(wi);
 
             // collect matching pickups nearby
-            let want_item = match kind {
-                WKind::Lumber => Some(Item::Log),
-                WKind::Miner => Some(Item::Coal),
-                WKind::Hunter => Some(Item::Raw),
-                WKind::Runner => None,
+            let wants = |it: Item| match kind {
+                WKind::Lumber => it == Item::Log,
+                WKind::Miner => it == Item::Coal || it == Item::Crystal,
+                WKind::Hunter => it == Item::Raw,
+                WKind::Fisher => it == Item::Fish,
+                WKind::Runner => false,
             };
-            if let Some(wanted) = want_item {
+            if kind != WKind::Runner {
                 let mut l = load;
                 let mut i = 0;
                 while i < self.pickups.len() && l < cap {
                     let pk = &self.pickups[i];
-                    if pk.item == wanted && pk.delay <= 0.0 && pk.pos.distance(wpos) < 60.0 {
+                    if wants(pk.item) && pk.delay <= 0.0 && pk.pos.distance(wpos) < 60.0 {
                         let from = pk.pos;
                         let fh = pk.z;
+                        let wanted = pk.item;
                         self.pickups.swap_remove(i);
                         self.workers[wi].stack.push(wanted);
                         self.flyers.push(Flyer { item: Some(wanted), from, from_h: fh, to: FlyTo::Worker(wi), t: 0.0, dur: 0.28 });
@@ -2248,6 +2317,52 @@ impl Game {
             let mut dest: Option<Vec2> = None;
             let mut arrive_r = 8.0;
             match kind {
+                WKind::Fisher => {
+                    let deliver_to = self.grills.iter().min_by_key(|g| g.raw).map(|g| g.pos).unwrap_or(GRILL_POS[0]);
+                    let hole = (0..LAKES.len()).filter(|&i| self.in_unlocked(hole_pos(i))).min_by(|&a, &b| hole_pos(a).distance(wpos).total_cmp(&hole_pos(b).distance(wpos)));
+                    if full || (load > 0 && hole.is_none()) {
+                        self.workers[wi].delivering = true;
+                    }
+                    if self.workers[wi].delivering && load == 0 {
+                        self.workers[wi].delivering = false;
+                    }
+                    if self.workers[wi].delivering {
+                        dest = Some(deliver_to);
+                        arrive_r = 60.0;
+                        if wpos.distance(deliver_to) < 62.0 {
+                            self.workers[wi].xfer += dt * (14.0 + load as f32 * 1.5);
+                            while self.workers[wi].xfer >= 1.0 {
+                                self.workers[wi].xfer -= 1.0;
+                                let Some(it) = self.workers[wi].stack.pop() else { break };
+                                let h = stack_top_h(self.workers[wi].stack.len());
+                                self.flyers.push(Flyer { item: Some(it), from: wpos, from_h: h, to: FlyTo::At(deliver_to, 24.0), t: 0.0, dur: 0.3 });
+                                if let Some(g) = self.grills.iter_mut().min_by_key(|g| g.raw) {
+                                    g.raw += 2;
+                                }
+                            }
+                            if self.workers[wi].stack.is_empty() {
+                                self.workers[wi].xfer = 0.0;
+                                self.workers[wi].delivering = false;
+                            }
+                        }
+                    } else if let Some(h) = hole {
+                        let stand = hole_pos(h) + vec2(-30.0 + (wi % 2) as f32 * 60.0, 14.0);
+                        if wpos.distance(stand) > 10.0 {
+                            dest = Some(stand);
+                        } else {
+                            self.workers[wi].face = (hole_pos(h).x - wpos.x).signum();
+                            if self.workers[wi].swing <= 0.0 {
+                                self.workers[wi].swing = 1.7;
+                                self.workers[wi].swing_anim = 1.0;
+                                self.workers[wi].stack.push(Item::Fish);
+                                self.flyers.push(Flyer { item: Some(Item::Fish), from: hole_pos(h), from_h: 4.0, to: FlyTo::Worker(wi), t: 0.0, dur: 0.4 });
+                                self.stats.fish += 1;
+                            }
+                        }
+                    } else {
+                        dest = Some(self.workers[wi].home + vec2(0.0, 50.0));
+                    }
+                }
                 WKind::Lumber | WKind::Miner | WKind::Hunter => {
                     let deliver_to = if kind == WKind::Hunter {
                         // grill with least raw
@@ -2386,7 +2501,7 @@ impl Game {
         let mut best: Option<(usize, f32)> = None;
         if w.kind == WKind::Hunter {
             for (i, a) in self.animals.iter().enumerate() {
-                if !a.alive || a.kind == Beast::Boss || !self.in_unlocked(a.pos) || taken.contains(&i) {
+                if !a.alive || a.kind.is_boss() || !self.in_unlocked(a.pos) || taken.contains(&i) {
                     continue;
                 }
                 let d = a.pos.distance(w.pos);
@@ -2397,7 +2512,7 @@ impl Game {
         } else {
             let want = if w.kind == WKind::Miner { NodeKind::CoalRock } else { NodeKind::Pine };
             for (i, n) in self.nodes.iter().enumerate() {
-                let ok_kind = if want == NodeKind::Pine { n.kind != NodeKind::CoalRock } else { n.kind == NodeKind::CoalRock };
+                let ok_kind = if want == NodeKind::Pine { !n.kind.is_rock() } else { n.kind.is_rock() };
                 if !n.alive() || !ok_kind || !self.zones[n.zone] || taken.contains(&i) {
                     continue;
                 }
@@ -2516,7 +2631,7 @@ impl Game {
         let p = self.player.pos;
         self.animals
             .iter()
-            .filter(|a| a.alive && a.kind != Beast::Boss && self.in_unlocked(a.pos))
+            .filter(|a| a.alive && !a.kind.is_boss() && self.in_unlocked(a.pos))
             .min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p)))
             .map(|a| a.pos)
     }
@@ -2710,7 +2825,7 @@ impl Bot {
                         .nodes
                         .iter()
                         .enumerate()
-                        .filter(|(_, n)| n.alive() && g.zones[n.zone] && (n.kind == NodeKind::CoalRock) == want_coal)
+                        .filter(|(_, n)| n.alive() && g.zones[n.zone] && n.kind.is_rock() == want_coal)
                         .min_by(|a, b| a.1.pos.distance(p).total_cmp(&b.1.pos.distance(p)))
                         .map(|(i, _)| i)
                         .or_else(|| {
@@ -2732,7 +2847,7 @@ impl Bot {
                         .animals
                         .iter()
                         .enumerate()
-                        .filter(|(_, a)| a.alive && g.in_unlocked(a.pos) && (a.kind != Beast::Boss || boss_ok))
+                        .filter(|(_, a)| a.alive && g.in_unlocked(a.pos) && (!a.kind.is_boss() || boss_ok))
                         .min_by(|a, b| {
                             let sa = a.1.pos.distance(p) / (a.1.kind.meat() as f32).sqrt();
                             let sb = b.1.pos.distance(p) / (b.1.kind.meat() as f32).sqrt();
@@ -2798,7 +2913,7 @@ impl Bot {
         let full = g.player.stack.len() >= g.cap();
         match self.goal {
             Goal::None => true,
-            Goal::Hearth => g.count(Item::Log) + g.count(Item::Coal) == 0,
+            Goal::Hearth => g.player.stack.iter().all(|i| i.fuel() <= 0.0),
             Goal::Counter => g.count(Item::Cooked) == 0,
             Goal::Coins => g.coin_pile == 0,
             Goal::Pad(i) => g.pad_done[i] || g.coins == 0,
@@ -2808,7 +2923,7 @@ impl Bot {
     }
 
     fn choose(&self, g: &Game) -> Goal {
-        let logs = g.count(Item::Log) + g.count(Item::Coal);
+        let logs = g.player.stack.iter().filter(|i| i.fuel() > 0.0).count();
         let raw = g.count(Item::Raw) + g.count(Item::Fish);
         let cooked = g.count(Item::Cooked);
         let cap = g.cap();
@@ -2816,16 +2931,10 @@ impl Bot {
         if fuel_frac < 0.15 && logs == 0 && g.player.stack.len() < cap {
             return Goal::Chop;
         }
-        if logs > 0 && (fuel_frac < 0.4 || logs * 2 >= g.player.stack.len()) {
+        if logs > 0 && fuel_frac < 0.4 {
             return Goal::Hearth;
         }
-        if cooked > 0 {
-            return Goal::Counter;
-        }
-        if g.coin_pile > 0 && (g.coin_pile >= 20 || g.player.stack.is_empty()) {
-            return Goal::Coins;
-        }
-        // cheapest affordable pad
+        // cheapest affordable pad comes before routine chores
         let mut best: Option<(usize, u64)> = None;
         for i in 0..PADS.len() {
             if g.pad_ready(i) && PADS[i].effect != Effect::NewCamp {
@@ -2837,6 +2946,15 @@ impl Bot {
         }
         if let Some((i, _)) = best {
             return Goal::Pad(i);
+        }
+        if logs > 0 && logs * 2 >= g.player.stack.len() {
+            return Goal::Hearth;
+        }
+        if cooked > 0 {
+            return Goal::Counter;
+        }
+        if g.coin_pile > 0 && (g.coin_pile >= 20 || g.player.stack.is_empty()) {
+            return Goal::Coins;
         }
         if raw > 0 {
             let gi = (0..g.grills.len()).min_by_key(|&i| g.grills[i].raw).unwrap_or(0);
@@ -2883,14 +3001,14 @@ mod tests {
         g.thaw = true;
         g.hearth.level = MAX_LEVEL;
         assert!(g.pad_ready(j));
-        assert_eq!(g.pad_cost(j), 30000);
+        assert_eq!(g.pad_cost(j), 500000);
         g.complete_pad(j, true);
         assert!(g.journey);
         let next = Game::new_camp(3, 1).with_intro();
         assert_eq!(next.camp, 1);
         assert_eq!(next.pack_lv, 1);
         assert!(next.price() > Game::new(3).price());
-        assert_eq!(next.pad_cost(j), 60000);
+        assert_eq!(next.pad_cost(j), 1000000);
         assert_eq!(next.survivors.len(), 3);
         let back = Game::load(&next.to_save(), 3).unwrap();
         assert_eq!(back.camp, 1);
@@ -3051,7 +3169,7 @@ mod tests {
     #[test]
     fn ice_fishing_catches_fish_that_cook_double() {
         let mut g = Game::new(31);
-        g.zones = [true; 6];
+        g.zones = [true; NZ];
         let hp = hole_pos(0);
         g.player.pos = hp + vec2(10.0, 0.0);
         for _ in 0..(30 * 4) {
@@ -3127,7 +3245,7 @@ mod tests {
         let dt = 1.0 / 30.0;
         let mut last_level = 1;
         let mut done_count = 0;
-        let minutes = 120.0;
+        let minutes = 180.0;
         let mut cold_time = 0.0;
         let mut t = 0.0;
         while t < minutes * 60.0 {
@@ -3157,6 +3275,8 @@ mod tests {
                 break;
             }
         }
+        let missing: Vec<&str> = (0..PADS.len()).filter(|&i| !g.pad_done[i]).map(|i| PADS[i].id).collect();
+        println!("missing pads: {missing:?} visible: {:?}", (0..PADS.len()).filter(|&i| g.pad_visible(i)).map(|i| PADS[i].id).collect::<Vec<_>>());
         println!(
             "END {:.1} min: level {} pads {}/{} coins {} served {} logs {} kills {} boss {} cold {:.0}s residents {}",
             t / 60.0,
