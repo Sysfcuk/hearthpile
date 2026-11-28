@@ -2335,6 +2335,48 @@ mod tests {
         assert_eq!(back.camp, 1);
     }
 
+    fn wolf_next_to_player(g: &mut Game) -> usize {
+        let i = g.animals.iter().position(|a| a.kind == Beast::Wolf).unwrap();
+        let p = g.player.pos;
+        let a = &mut g.animals[i];
+        a.pos = p + vec2(30.0, 0.0);
+        a.area = Rect::new(p.x - 400.0, p.y - 400.0, 800.0, 800.0);
+        a.swipe_cd = 0.0;
+        i
+    }
+
+    #[test]
+    fn telegraphed_attack_hits_if_you_stand_still() {
+        let mut g = Game::new(5);
+        g.player.stack = vec![Item::Log; 10];
+        let w = wolf_next_to_player(&mut g);
+        let mut saw_windup = false;
+        for _ in 0..30 {
+            g.update(&Input::default(), 1.0 / 30.0);
+            saw_windup |= g.animals[w].windup > 0.0;
+            g.animals[w].hp = 99.0; // keep it alive despite auto-attacks
+        }
+        assert!(saw_windup, "wolf should telegraph");
+        assert!(g.player.stack.len() < 10, "standing still gets you hit");
+    }
+
+    #[test]
+    fn telegraphed_attack_can_be_dodged() {
+        let mut g = Game::new(5);
+        g.player.stack = vec![Item::Log; 10];
+        let w = wolf_next_to_player(&mut g);
+        // let the wind-up start, then run away
+        for _ in 0..40 {
+            let dir = if g.animals[w].windup > 0.0 || g.player.pos.x < -10.0 { vec2(-1.0, 0.0) } else { Vec2::ZERO };
+            g.update(&Input { dir }, 1.0 / 30.0);
+            g.animals[w].hp = 99.0;
+            if g.player.pos.x < -60.0 {
+                break;
+            }
+        }
+        assert_eq!(g.player.stack.len(), 10, "running out of the zone dodges the swipe");
+    }
+
     #[test]
     fn save_roundtrip() {
         let mut g = Game::new(7);
