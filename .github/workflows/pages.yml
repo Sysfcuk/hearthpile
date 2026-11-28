@@ -29,7 +29,7 @@ jobs:
         run: cargo test --release -- --nocapture
       - name: Build web bundle
         run: |
-          ./scripts/build_web.sh
+          bash scripts/build_web.sh
           # cache-bust the wasm/js on every deploy
           sed -i "s/?v=[0-9a-z]*/?v=${GITHUB_SHA::8}/g" web/index.html
       - uses: actions/configure-pages@v5
