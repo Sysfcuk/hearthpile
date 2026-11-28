@@ -140,7 +140,7 @@ pub const PACK: [usize; 7] = [12, 25, 60, 150, 400, 1000, 2500];
 pub const SPEED: [f32; 4] = [200.0, 235.0, 272.0, 318.0];
 pub const AXE_DMG: [i32; 4] = [1, 2, 3, 6];
 pub const SWING: [f32; 4] = [0.40, 0.34, 0.28, 0.22];
-pub const XP_NEED: [u64; 9] = [30, 110, 260, 520, 950, 1500, 2300, 3200, 4000];
+pub const XP_NEED: [u64; 9] = [30, 110, 300, 750, 1600, 2900, 4600, 6800, 9400];
 pub const PRICE: [u64; 10] = [3, 4, 5, 7, 9, 12, 16, 21, 28, 36];
 pub const MAX_LEVEL: u8 = 10;
 
@@ -475,6 +475,8 @@ pub struct Worker {
     pub face: f32,
     pub moving: bool,
     pub xfer: f32,
+    /// Committed to unloading: stays true until the stack is empty.
+    pub delivering: bool,
 }
 
 pub struct Player {
@@ -1344,6 +1346,7 @@ impl Game {
                     face: 1.0,
                     moving: false,
                     xfer: 0.0,
+                    delivering: false,
                 });
             }
             Effect::Tent(n) => self.tent_cap += n,
@@ -1737,11 +1740,18 @@ impl Game {
                         }
                     });
                     if full || (load > 0 && !has_target && self.find_worker_target(wi).is_none()) {
+                        self.workers[wi].delivering = true;
+                    }
+                    if self.workers[wi].delivering && load == 0 {
+                        self.workers[wi].delivering = false;
+                    }
+                    if self.workers[wi].delivering {
                         dest = Some(deliver_to);
                         arrive_r = if kind == WKind::Hunter { 60.0 } else { 85.0 };
                         if wpos.distance(deliver_to) < arrive_r + 2.0 {
                             // deposit
-                            self.workers[wi].xfer += dt * 14.0;
+                            // unload the whole stack in about a second, like the player does
+                            self.workers[wi].xfer += dt * (14.0 + load as f32 * 1.5);
                             while self.workers[wi].xfer >= 1.0 {
                                 self.workers[wi].xfer -= 1.0;
                                 let Some(it) = self.workers[wi].stack.pop() else { break };
@@ -1757,6 +1767,7 @@ impl Game {
                             }
                             if self.workers[wi].stack.is_empty() {
                                 self.workers[wi].xfer = 0.0;
+                                self.workers[wi].delivering = false;
                             }
                         }
                     } else {
@@ -2375,6 +2386,32 @@ mod tests {
             }
         }
         assert_eq!(g.player.stack.len(), 10, "running out of the zone dodges the swipe");
+    }
+
+    #[test]
+    fn helpers_unload_their_whole_stack() {
+        let mut g = Game::new(9);
+        let i = pad_index("lumber1").unwrap();
+        g.complete_pad(i, false);
+        let cap = g.worker_cap();
+        let mut trips = 0;
+        let mut was_delivering = false;
+        let mut max_dropped = 0;
+        let mut before = 0;
+        for _ in 0..(30 * 240) {
+            g.update(&Input::default(), 1.0 / 30.0);
+            let w = &g.workers[0];
+            if w.delivering && !was_delivering {
+                before = w.stack.len();
+            }
+            if !w.delivering && was_delivering {
+                trips += 1;
+                max_dropped = max_dropped.max(before - w.stack.len());
+            }
+            was_delivering = w.delivering;
+        }
+        assert!(trips >= 3, "lumberjack should make several trips (made {trips})");
+        assert!(max_dropped >= cap, "each trip should unload the full stack (dropped {max_dropped}, cap {cap})");
     }
 
     #[test]
