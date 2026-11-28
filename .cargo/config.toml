@@ -1,0 +1,3 @@
+[target.wasm32-unknown-unknown]
+# Imports (WebGL, audio, our save plugin) are provided by JS at load time.
+rustflags = ["-C", "link-arg=--allow-undefined"]

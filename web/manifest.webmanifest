@@ -1,0 +1,11 @@
+{
+  "name": "Hearthpile",
+  "short_name": "Hearthpile",
+  "description": "Stack it. Burn it. Survive.",
+  "start_url": ".",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#1b2a4a",
+  "theme_color": "#1b2a4a",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

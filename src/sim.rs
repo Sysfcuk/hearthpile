@@ -1,0 +1,2218 @@
+//! Pure game logic for Hearthpile. No drawing, no audio, no platform calls,
+//! so it can be driven headlessly by tests and by the attract-mode bot.
+
+use macroquad::color::Color;
+use macroquad::math::{Rect, Vec2, vec2};
+use std::f32::consts::TAU;
+
+// ───────────────────────────── items ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Item {
+    Log,
+    Raw,
+    Cooked,
+    Coal,
+}
+
+impl Item {
+    pub const ALL: [Item; 4] = [Item::Log, Item::Raw, Item::Cooked, Item::Coal];
+    pub fn fuel(self) -> f32 {
+        match self {
+            Item::Log => 1.0,
+            Item::Coal => 4.0,
+            _ => 0.0,
+        }
+    }
+    pub fn code(self) -> char {
+        match self {
+            Item::Log => 'L',
+            Item::Raw => 'R',
+            Item::Cooked => 'C',
+            Item::Coal => 'K',
+        }
+    }
+    pub fn from_code(c: char) -> Option<Item> {
+        Item::ALL.into_iter().find(|i| i.code() == c)
+    }
+}
+
+/// Vertical size of one item in a carried stack (world units).
+pub const ITEM_H: f32 = 7.0;
+/// Height of a character's shoulders, where the stack starts.
+pub const SHOULDER_H: f32 = 30.0;
+
+pub fn stack_cols(n: usize) -> usize {
+    match n {
+        0..=40 => 1,
+        41..=160 => 2,
+        161..=600 => 3,
+        _ => 4,
+    }
+}
+pub fn stack_rows(n: usize) -> usize {
+    let c = stack_cols(n);
+    n.div_ceil(c)
+}
+pub fn stack_top_h(n: usize) -> f32 {
+    SHOULDER_H + stack_rows(n) as f32 * ITEM_H
+}
+
+// ───────────────────────────── rng ─────────────────────────────
+
+#[derive(Clone)]
+pub struct Rng(pub u64);
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    pub fn f(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    pub fn range(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.f()
+    }
+    pub fn int(&mut self, n: u32) -> u32 {
+        if n == 0 { 0 } else { (self.next() % n as u64) as u32 }
+    }
+    pub fn in_rect(&mut self, r: Rect) -> Vec2 {
+        vec2(self.range(r.x, r.x + r.w), self.range(r.y, r.y + r.h))
+    }
+    pub fn dir(&mut self) -> Vec2 {
+        let a = self.range(0.0, TAU);
+        vec2(a.cos(), a.sin())
+    }
+}
+
+// ───────────────────────────── world layout ─────────────────────────────
+
+pub struct ZoneDef {
+    pub name: &'static str,
+    pub r: (f32, f32, f32, f32),
+    pub level: u8,
+}
+
+pub const ZONES: [ZoneDef; 6] = [
+    ZoneDef { name: "Camp", r: (-800.0, -700.0, 800.0, 500.0), level: 1 },
+    ZoneDef { name: "Wolf Woods", r: (-800.0, -1500.0, 800.0, -700.0), level: 2 },
+    ZoneDef { name: "Coal Ridge", r: (800.0, -700.0, 1600.0, 500.0), level: 3 },
+    ZoneDef { name: "Bear Valley", r: (-1600.0, -700.0, -800.0, 500.0), level: 4 },
+    ZoneDef { name: "Elk Flats", r: (-800.0, 500.0, 800.0, 1300.0), level: 6 },
+    ZoneDef { name: "Frostjaw's Den", r: (800.0, -1500.0, 1600.0, -700.0), level: 8 },
+];
+pub const WORLD: (f32, f32, f32, f32) = (-1600.0, -1500.0, 1600.0, 1300.0);
+
+pub fn zone_rect(i: usize) -> Rect {
+    let (x0, y0, x1, y1) = ZONES[i].r;
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+pub const HEARTH: Vec2 = vec2(0.0, 0.0);
+pub const GRILL_POS: [Vec2; 4] = [vec2(-240.0, 20.0), vec2(-240.0, 125.0), vec2(-240.0, 230.0), vec2(-240.0, 335.0)];
+pub const COUNTER: Vec2 = vec2(240.0, 30.0);
+pub const COIN_PILE: Vec2 = vec2(240.0, 105.0);
+pub const QUEUE0: Vec2 = vec2(320.0, 34.0);
+pub const LUMBER_HUT: Vec2 = vec2(-540.0, 300.0);
+pub const HUNTER_LODGE: Vec2 = vec2(-540.0, 420.0);
+pub const RUNNER_SHACK: Vec2 = vec2(-130.0, 420.0);
+pub const MINER_HUT: Vec2 = vec2(650.0, 370.0);
+pub const TENT0: Vec2 = vec2(330.0, 250.0);
+
+pub fn tent_pos(i: usize) -> Vec2 {
+    let col = i % 5;
+    let row = i / 5;
+    TENT0 + vec2(col as f32 * 88.0 + (row % 2) as f32 * 30.0, row as f32 * 70.0)
+}
+
+pub const PLAYER_R: f32 = 14.0;
+pub const PAD_HALF: f32 = 34.0;
+
+// ───────────────────────────── balance tables ─────────────────────────────
+
+pub const PACK: [usize; 7] = [12, 25, 60, 150, 400, 1000, 2500];
+pub const SPEED: [f32; 4] = [175.0, 205.0, 240.0, 285.0];
+pub const AXE_DMG: [i32; 4] = [1, 2, 3, 6];
+pub const SWING: [f32; 4] = [0.40, 0.34, 0.28, 0.22];
+pub const XP_NEED: [u64; 9] = [30, 110, 260, 520, 950, 1500, 2300, 3200, 4000];
+pub const PRICE: [u64; 10] = [3, 4, 5, 7, 9, 12, 16, 21, 28, 36];
+pub const MAX_LEVEL: u8 = 10;
+
+pub fn fuel_cap(level: u8) -> f32 {
+    30.0 + 15.0 * level as f32
+}
+pub fn burn_rate(level: u8) -> f32 {
+    0.12 + 0.05 * level as f32
+}
+pub fn warm_radius(level: u8) -> f32 {
+    150.0 + 22.0 * level as f32
+}
+pub fn price(level: u8) -> u64 {
+    PRICE[(level as usize).clamp(1, 10) - 1]
+}
+
+// ───────────────────────────── beasts & nodes ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Beast {
+    Rabbit,
+    Wolf,
+    Bear,
+    Elk,
+    Boss,
+}
+
+impl Beast {
+    pub fn hp(self) -> f32 {
+        match self {
+            Beast::Rabbit => 1.0,
+            Beast::Wolf => 4.0,
+            Beast::Bear => 14.0,
+            Beast::Elk => 7.0,
+            Beast::Boss => 320.0,
+        }
+    }
+    pub fn meat(self) -> u32 {
+        match self {
+            Beast::Rabbit => 2,
+            Beast::Wolf => 5,
+            Beast::Bear => 16,
+            Beast::Elk => 10,
+            Beast::Boss => 300,
+        }
+    }
+    pub fn speed(self) -> f32 {
+        match self {
+            Beast::Rabbit => 70.0,
+            Beast::Wolf => 80.0,
+            Beast::Bear => 45.0,
+            Beast::Elk => 60.0,
+            Beast::Boss => 35.0,
+        }
+    }
+    pub fn radius(self) -> f32 {
+        match self {
+            Beast::Rabbit => 11.0,
+            Beast::Wolf => 18.0,
+            Beast::Bear => 28.0,
+            Beast::Elk => 22.0,
+            Beast::Boss => 62.0,
+        }
+    }
+    /// How many items a swipe knocks off your stack.
+    pub fn swipe(self) -> usize {
+        match self {
+            Beast::Wolf => 2,
+            Beast::Bear => 5,
+            Beast::Boss => 25,
+            _ => 0,
+        }
+    }
+}
+
+pub struct Animal {
+    pub kind: Beast,
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub hp: f32,
+    pub alive: bool,
+    pub flash: f32,
+    pub wander_t: f32,
+    pub swipe_cd: f32,
+    pub swipe_anim: f32,
+    pub face: f32,
+    pub area: Rect,
+    pub respawn: f32,
+    pub walk_t: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NodeKind {
+    Pine,
+    BigPine,
+    CoalRock,
+}
+
+impl NodeKind {
+    pub fn hp(self) -> i32 {
+        match self {
+            NodeKind::Pine => 3,
+            NodeKind::BigPine => 6,
+            NodeKind::CoalRock => 5,
+        }
+    }
+    pub fn per_hp(self) -> u32 {
+        match self {
+            NodeKind::BigPine => 2,
+            _ => 1,
+        }
+    }
+    pub fn item(self) -> Item {
+        match self {
+            NodeKind::CoalRock => Item::Coal,
+            _ => Item::Log,
+        }
+    }
+    pub fn regrow(self) -> f32 {
+        match self {
+            NodeKind::Pine => 14.0,
+            NodeKind::BigPine => 20.0,
+            NodeKind::CoalRock => 24.0,
+        }
+    }
+    pub fn radius(self) -> f32 {
+        match self {
+            NodeKind::Pine => 14.0,
+            NodeKind::BigPine => 20.0,
+            NodeKind::CoalRock => 24.0,
+        }
+    }
+}
+
+pub struct Node {
+    pub kind: NodeKind,
+    pub pos: Vec2,
+    pub hp: i32,
+    pub regrow: f32,
+    pub shake: f32,
+    pub zone: usize,
+    pub pop: f32,
+}
+impl Node {
+    pub fn alive(&self) -> bool {
+        self.hp > 0
+    }
+}
+
+// ───────────────────────────── pads ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WKind {
+    Lumber,
+    Hunter,
+    Runner,
+    Miner,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Effect {
+    Pack(usize),
+    Boots(usize),
+    Axe(usize),
+    Grill,
+    Worker(WKind),
+    Tent(u32),
+    Zone(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Icon {
+    Pack,
+    Boots,
+    Axe,
+    Grill,
+    Lumber,
+    Hunter,
+    Runner,
+    Miner,
+    Tent,
+    Zone,
+}
+
+pub struct PadDef {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: Icon,
+    pub pos: Vec2,
+    pub cost: u64,
+    pub req: &'static [&'static str],
+    pub level: u8,
+    pub effect: Effect,
+}
+
+macro_rules! pad {
+    ($id:expr, $label:expr, $icon:ident, $x:expr, $y:expr, $cost:expr, $req:expr, $lvl:expr, $eff:expr) => {
+        PadDef { id: $id, label: $label, icon: Icon::$icon, pos: vec2($x, $y), cost: $cost, req: $req, level: $lvl, effect: $eff }
+    };
+}
+
+const PACK_PAD: (f32, f32) = (-80.0, 190.0);
+const BOOTS_PAD: (f32, f32) = (20.0, 190.0);
+const AXE_PAD: (f32, f32) = (120.0, 190.0);
+const LUMBER_PAD: (f32, f32) = (-440.0, 320.0);
+const HUNTER_PAD: (f32, f32) = (-440.0, 440.0);
+const RUNNER_PAD: (f32, f32) = (-40.0, 420.0);
+const MINER_PAD: (f32, f32) = (560.0, 420.0);
+const TENT_PAD: (f32, f32) = (230.0, 300.0);
+
+pub const PADS: &[PadDef] = &[
+    pad!("pack1", "Bigger Pack", Pack, PACK_PAD.0, PACK_PAD.1, 25, &[], 1, Effect::Pack(1)),
+    pad!("grill2", "Second Grill", Grill, GRILL_POS[1].x, GRILL_POS[1].y, 60, &["pack1"], 1, Effect::Grill),
+    pad!("boots1", "Snow Boots", Boots, BOOTS_PAD.0, BOOTS_PAD.1, 50, &["pack1"], 1, Effect::Boots(1)),
+    pad!("tent1", "Tents", Tent, TENT_PAD.0, TENT_PAD.1, 90, &["grill2"], 1, Effect::Tent(6)),
+    pad!("axe1", "Sharp Axe", Axe, AXE_PAD.0, AXE_PAD.1, 80, &["boots1"], 1, Effect::Axe(1)),
+    pad!("zone1", "Wolf Woods", Zone, 0.0, -640.0, 150, &[], 2, Effect::Zone(1)),
+    pad!("lumber1", "Lumberjack", Lumber, LUMBER_PAD.0, LUMBER_PAD.1, 120, &["grill2"], 2, Effect::Worker(WKind::Lumber)),
+    pad!("pack2", "Huge Pack", Pack, PACK_PAD.0, PACK_PAD.1, 200, &["pack1", "axe1"], 2, Effect::Pack(2)),
+    pad!("hunter1", "Hunter", Hunter, HUNTER_PAD.0, HUNTER_PAD.1, 220, &["zone1"], 2, Effect::Worker(WKind::Hunter)),
+    pad!("runner1", "Runner", Runner, RUNNER_PAD.0, RUNNER_PAD.1, 260, &["tent1"], 2, Effect::Worker(WKind::Runner)),
+    pad!("grill3", "Third Grill", Grill, GRILL_POS[2].x, GRILL_POS[2].y, 350, &["runner1"], 3, Effect::Grill),
+    pad!("zone2", "Coal Ridge", Zone, 740.0, -60.0, 450, &["zone1"], 3, Effect::Zone(2)),
+    pad!("miner1", "Coal Miner", Miner, MINER_PAD.0, MINER_PAD.1, 500, &["zone2"], 3, Effect::Worker(WKind::Miner)),
+    pad!("lumber2", "Lumberjack II", Lumber, LUMBER_PAD.0, LUMBER_PAD.1, 500, &["lumber1"], 3, Effect::Worker(WKind::Lumber)),
+    pad!("boots2", "Fur Boots", Boots, BOOTS_PAD.0, BOOTS_PAD.1, 600, &["boots1", "pack2"], 3, Effect::Boots(2)),
+    pad!("pack3", "Giant Pack", Pack, PACK_PAD.0, PACK_PAD.1, 800, &["pack2"], 3, Effect::Pack(3)),
+    pad!("tent2", "More Tents", Tent, TENT_PAD.0, TENT_PAD.1, 900, &["tent1"], 3, Effect::Tent(9)),
+    pad!("axe2", "Steel Axe", Axe, AXE_PAD.0, AXE_PAD.1, 900, &["axe1", "boots2"], 4, Effect::Axe(2)),
+    pad!("zone3", "Bear Valley", Zone, -740.0, 150.0, 1500, &["zone2"], 4, Effect::Zone(3)),
+    pad!("hunter2", "Hunter II", Hunter, HUNTER_PAD.0, HUNTER_PAD.1, 1400, &["hunter1", "zone3"], 4, Effect::Worker(WKind::Hunter)),
+    pad!("runner2", "Runner II", Runner, RUNNER_PAD.0, RUNNER_PAD.1, 1600, &["runner1", "grill3"], 4, Effect::Worker(WKind::Runner)),
+    pad!("grill4", "Fourth Grill", Grill, GRILL_POS[3].x, GRILL_POS[3].y, 2000, &["grill3"], 5, Effect::Grill),
+    pad!("pack4", "Colossal Pack", Pack, PACK_PAD.0, PACK_PAD.1, 3000, &["pack3"], 5, Effect::Pack(4)),
+    pad!("miner2", "Miner II", Miner, MINER_PAD.0, MINER_PAD.1, 3000, &["miner1"], 5, Effect::Worker(WKind::Miner)),
+    pad!("tent3", "Big Camp", Tent, TENT_PAD.0, TENT_PAD.1, 4000, &["tent2"], 5, Effect::Tent(12)),
+    pad!("zone4", "Elk Flats", Zone, 0.0, 440.0, 5000, &["zone3"], 6, Effect::Zone(4)),
+    pad!("lumber3", "Lumberjack III", Lumber, LUMBER_PAD.0, LUMBER_PAD.1, 5000, &["lumber2"], 6, Effect::Worker(WKind::Lumber)),
+    pad!("axe3", "Fire Axe", Axe, AXE_PAD.0, AXE_PAD.1, 7000, &["axe2"], 6, Effect::Axe(3)),
+    pad!("hunter3", "Hunter III", Hunter, HUNTER_PAD.0, HUNTER_PAD.1, 8000, &["hunter2", "zone4"], 7, Effect::Worker(WKind::Hunter)),
+    pad!("boots3", "Rocket Boots", Boots, BOOTS_PAD.0, BOOTS_PAD.1, 8000, &["boots2"], 7, Effect::Boots(3)),
+    pad!("pack5", "Absurd Pack", Pack, PACK_PAD.0, PACK_PAD.1, 12000, &["pack4"], 7, Effect::Pack(5)),
+    pad!("tent4", "Snow Town", Tent, TENT_PAD.0, TENT_PAD.1, 15000, &["tent3"], 7, Effect::Tent(15)),
+    pad!("zone5", "Frostjaw's Den", Zone, 740.0, -1100.0, 20000, &["zone4"], 8, Effect::Zone(5)),
+    pad!("pack6", "Ridiculous Pack", Pack, PACK_PAD.0, PACK_PAD.1, 40000, &["pack5"], 9, Effect::Pack(6)),
+];
+
+pub fn pad_index(id: &str) -> Option<usize> {
+    PADS.iter().position(|p| p.id == id)
+}
+
+// ───────────────────────────── stations / people ─────────────────────────────
+
+pub struct Hearth {
+    pub fuel: f32,
+    pub xp: u64,
+    pub level: u8,
+}
+
+pub struct Grill {
+    pub pos: Vec2,
+    pub raw: u32,
+    pub cooked: u32,
+    pub cook_t: f32,
+}
+pub const GRILL_RAW_CAP: u32 = 80;
+pub const GRILL_COOKED_CAP: u32 = 120;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SState {
+    Walking,
+    Queue,
+    Happy,
+    ToTent,
+    Leaving,
+}
+
+pub struct Survivor {
+    pub pos: Vec2,
+    pub target: Vec2,
+    pub state: SState,
+    pub want: u32,
+    pub got: u32,
+    pub warmth: f32,
+    pub coat: u8,
+    pub t: f32,
+    pub walk_t: f32,
+    pub face: f32,
+    pub gone: bool,
+    pub frozen_once: bool,
+}
+
+pub struct Worker {
+    pub kind: WKind,
+    pub home: Vec2,
+    pub pos: Vec2,
+    pub stack: Vec<Item>,
+    pub target: Option<usize>,
+    pub swing: f32,
+    pub swing_anim: f32,
+    pub walk_t: f32,
+    pub face: f32,
+    pub moving: bool,
+    pub xfer: f32,
+}
+
+pub struct Player {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub face: f32,
+    pub stack: Vec<Item>,
+    pub swing: f32,
+    pub swing_anim: f32,
+    pub swing_dir: Vec2,
+    pub lean: f32,
+    pub lean_v: f32,
+    pub walk_t: f32,
+    pub xfer: f32,
+    pub coin_xfer: f32,
+    pub pad_xfer: f32,
+    pub hurt: f32,
+}
+
+pub struct Pickup {
+    pub pos: Vec2,
+    pub z: f32,
+    pub vz: f32,
+    pub vel: Vec2,
+    pub item: Item,
+    pub delay: f32,
+    pub age: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FlyTo {
+    Player,
+    Worker(usize),
+    At(Vec2, f32),
+}
+
+pub struct Flyer {
+    /// None means a coin.
+    pub item: Option<Item>,
+    pub from: Vec2,
+    pub from_h: f32,
+    pub to: FlyTo,
+    pub t: f32,
+    pub dur: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Snd {
+    Pop(f32),
+    Drop,
+    Chop,
+    Hit,
+    Coin,
+    Pay,
+    Unlock,
+    Level,
+    Blizzard,
+    Spill,
+    Freeze,
+    Kill,
+    Thaw,
+    Roar,
+}
+
+pub enum Fx {
+    Puff(Vec2, Color, u32),
+    Text(Vec2, String, Color),
+    Toast(String, String),
+    Shake(f32),
+    Ring(Vec2, Color),
+    Vibrate(u32),
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Input {
+    pub dir: Vec2,
+}
+
+#[derive(Default)]
+pub struct Stats {
+    pub served: u64,
+    pub logs: u64,
+    pub meat: u64,
+    pub kills: u64,
+    pub coins_earned: u64,
+    pub boss_kills: u64,
+}
+
+pub struct Blizzard {
+    pub timer: f32,
+    pub active: f32,
+    pub warned: bool,
+}
+
+pub struct Tutorial {
+    pub fed_hearth: bool,
+    pub cooked: bool,
+    pub served: bool,
+    pub got_coins: bool,
+    pub bought: bool,
+}
+
+// ───────────────────────────── the game ─────────────────────────────
+
+pub struct Game {
+    pub rng: Rng,
+    pub time: f32,
+    pub player: Player,
+    pub hearth: Hearth,
+    pub grills: Vec<Grill>,
+    pub counter_meat: u32,
+    pub coin_pile: u64,
+    pub coins: u64,
+    pub survivors: Vec<Survivor>,
+    pub spawn_t: f32,
+    pub residents: u32,
+    pub incoming_residents: u32,
+    pub tent_cap: u32,
+    pub income_t: f32,
+    pub animals: Vec<Animal>,
+    pub nodes: Vec<Node>,
+    pub pickups: Vec<Pickup>,
+    pub flyers: Vec<Flyer>,
+    pub workers: Vec<Worker>,
+    pub pad_paid: Vec<u64>,
+    pub pad_done: Vec<bool>,
+    pub zones: [bool; 6],
+    pub pack_lv: usize,
+    pub boots_lv: usize,
+    pub axe_lv: usize,
+    pub stats: Stats,
+    pub blizzard: Blizzard,
+    pub tut: Tutorial,
+    pub thaw: bool,
+    pub cold: bool,
+    pub sounds: Vec<Snd>,
+    pub fx: Vec<Fx>,
+}
+
+pub const COUNTER_CAP: u32 = 150;
+
+impl Game {
+    pub fn new(seed: u64) -> Game {
+        let mut rng = Rng(seed.max(1) ^ 0x9E37_79B9_7F4A_7C15);
+        let mut nodes = Vec::new();
+        let mut animals = Vec::new();
+
+        let place = |rng: &mut Rng, nodes: &mut Vec<Node>, kind: NodeKind, area: Rect, n: usize, zone: usize| {
+            let mut placed = 0;
+            let mut tries = 0;
+            while placed < n && tries < n * 60 {
+                tries += 1;
+                let p = rng.in_rect(area);
+                if nodes.iter().any(|o: &Node| o.pos.distance(p) < 58.0) {
+                    continue;
+                }
+                // keep pads / buildings clear
+                if PADS.iter().any(|pd| pd.pos.distance(p) < 80.0) {
+                    continue;
+                }
+                nodes.push(Node { kind, pos: p, hp: kind.hp(), regrow: 0.0, shake: 0.0, zone, pop: 0.0 });
+                placed += 1;
+            }
+        };
+        place(&mut rng, &mut nodes, NodeKind::Pine, Rect::new(-770.0, -670.0, 420.0, 560.0), 26, 0);
+        place(&mut rng, &mut nodes, NodeKind::Pine, Rect::new(-780.0, -1480.0, 1560.0, 740.0), 38, 1);
+        place(&mut rng, &mut nodes, NodeKind::CoalRock, Rect::new(840.0, -660.0, 720.0, 1120.0), 18, 2);
+        place(&mut rng, &mut nodes, NodeKind::BigPine, Rect::new(-1570.0, -670.0, 720.0, 1120.0), 24, 3);
+        place(&mut rng, &mut nodes, NodeKind::BigPine, Rect::new(-780.0, 560.0, 1560.0, 720.0), 14, 4);
+        place(&mut rng, &mut nodes, NodeKind::Pine, Rect::new(-780.0, 560.0, 1560.0, 720.0), 10, 4);
+
+        let spawn = |rng: &mut Rng, animals: &mut Vec<Animal>, kind: Beast, area: Rect, n: usize| {
+            for _ in 0..n {
+                let pos = rng.in_rect(area);
+                animals.push(Animal {
+                    kind,
+                    pos,
+                    vel: Vec2::ZERO,
+                    hp: kind.hp(),
+                    alive: true,
+                    flash: 0.0,
+                    wander_t: rng.range(0.0, 2.0),
+                    swipe_cd: 1.0,
+                    swipe_anim: 0.0,
+                    face: 1.0,
+                    area,
+                    respawn: 0.0,
+                    walk_t: rng.range(0.0, 10.0),
+                });
+            }
+        };
+        spawn(&mut rng, &mut animals, Beast::Rabbit, Rect::new(220.0, -660.0, 540.0, 440.0), 7);
+        spawn(&mut rng, &mut animals, Beast::Rabbit, Rect::new(-760.0, -1460.0, 1520.0, 700.0), 4);
+        spawn(&mut rng, &mut animals, Beast::Wolf, Rect::new(-760.0, -1460.0, 1520.0, 700.0), 6);
+        spawn(&mut rng, &mut animals, Beast::Wolf, Rect::new(850.0, -650.0, 700.0, 1100.0), 4);
+        spawn(&mut rng, &mut animals, Beast::Bear, Rect::new(-1560.0, -650.0, 700.0, 1100.0), 5);
+        spawn(&mut rng, &mut animals, Beast::Rabbit, Rect::new(-1560.0, -650.0, 700.0, 1100.0), 3);
+        spawn(&mut rng, &mut animals, Beast::Elk, Rect::new(-760.0, 560.0, 1520.0, 700.0), 7);
+        spawn(&mut rng, &mut animals, Beast::Rabbit, Rect::new(-760.0, 560.0, 1520.0, 700.0), 5);
+        spawn(&mut rng, &mut animals, Beast::Bear, Rect::new(850.0, -1450.0, 700.0, 300.0), 2);
+        spawn(&mut rng, &mut animals, Beast::Boss, Rect::new(1100.0, -1250.0, 250.0, 250.0), 1);
+
+        Game {
+            rng,
+            time: 0.0,
+            player: Player {
+                pos: vec2(0.0, 110.0),
+                vel: Vec2::ZERO,
+                face: 1.0,
+                stack: Vec::new(),
+                swing: 0.0,
+                swing_anim: 0.0,
+                swing_dir: vec2(1.0, 0.0),
+                lean: 0.0,
+                lean_v: 0.0,
+                walk_t: 0.0,
+                xfer: 0.0,
+                coin_xfer: 0.0,
+                pad_xfer: 0.0,
+                hurt: 0.0,
+            },
+            hearth: Hearth { fuel: 18.0, xp: 0, level: 1 },
+            grills: vec![Grill { pos: GRILL_POS[0], raw: 0, cooked: 0, cook_t: 0.0 }],
+            counter_meat: 0,
+            coin_pile: 0,
+            coins: 0,
+            survivors: Vec::new(),
+            spawn_t: 4.0,
+            residents: 0,
+            incoming_residents: 0,
+            tent_cap: 0,
+            income_t: 0.0,
+            animals,
+            nodes,
+            pickups: Vec::new(),
+            flyers: Vec::new(),
+            workers: Vec::new(),
+            pad_paid: vec![0; PADS.len()],
+            pad_done: vec![false; PADS.len()],
+            zones: [true, false, false, false, false, false],
+            pack_lv: 0,
+            boots_lv: 0,
+            axe_lv: 0,
+            stats: Stats::default(),
+            blizzard: Blizzard { timer: 200.0, active: 0.0, warned: false },
+            tut: Tutorial { fed_hearth: false, cooked: false, served: false, got_coins: false, bought: false },
+            thaw: false,
+            cold: false,
+            sounds: Vec::new(),
+            fx: Vec::new(),
+        }
+    }
+
+    // ── derived stats ──
+    pub fn cap(&self) -> usize {
+        PACK[self.pack_lv]
+    }
+    pub fn speed(&self) -> f32 {
+        SPEED[self.boots_lv]
+    }
+    pub fn worker_cap(&self) -> usize {
+        8 + 2 * self.hearth.level as usize
+    }
+    pub fn cook_time(&self) -> f32 {
+        1.1 / (1.0 + 0.15 * (self.hearth.level as f32 - 1.0))
+    }
+    pub fn price(&self) -> u64 {
+        price(self.hearth.level)
+    }
+    pub fn xp_need(&self) -> Option<u64> {
+        if self.hearth.level >= MAX_LEVEL { None } else { Some(XP_NEED[self.hearth.level as usize - 1]) }
+    }
+    pub fn count(&self, it: Item) -> usize {
+        self.player.stack.iter().filter(|&&i| i == it).count()
+    }
+    pub fn inbound_player(&self) -> usize {
+        self.flyers.iter().filter(|f| f.to == FlyTo::Player && f.item.is_some()).count()
+    }
+    pub fn inbound_worker(&self, w: usize) -> usize {
+        self.flyers.iter().filter(|f| f.to == FlyTo::Worker(w) && f.item.is_some()).count()
+    }
+    pub fn pad_visible(&self, i: usize) -> bool {
+        !self.pad_done[i] && PADS[i].req.iter().all(|r| pad_index(r).map(|j| self.pad_done[j]).unwrap_or(true))
+    }
+    pub fn pad_ready(&self, i: usize) -> bool {
+        self.pad_visible(i) && self.hearth.level >= PADS[i].level
+    }
+    pub fn in_unlocked(&self, p: Vec2) -> bool {
+        (0..6).any(|i| self.zones[i] && zone_rect(i).contains(p))
+    }
+    pub fn queue_len(&self) -> usize {
+        self.survivors.iter().filter(|s| matches!(s.state, SState::Walking | SState::Queue)).count()
+    }
+
+    fn snd(&mut self, s: Snd) {
+        if self.sounds.len() < 64 {
+            self.sounds.push(s);
+        }
+    }
+    fn text(&mut self, p: Vec2, s: impl Into<String>, c: Color) {
+        if self.fx.len() < 400 {
+            self.fx.push(Fx::Text(p, s.into(), c));
+        }
+    }
+
+    // ───────────────────── main update ─────────────────────
+    pub fn update(&mut self, input: &Input, dt: f32) {
+        let dt = dt.min(0.05);
+        self.time += dt;
+        self.update_player(input, dt);
+        self.update_pickups(dt);
+        self.update_stations(dt);
+        self.update_pads(dt);
+        self.update_hearth(dt);
+        self.update_grills(dt);
+        self.update_survivors(dt);
+        self.update_animals(dt);
+        self.update_nodes(dt);
+        self.update_workers(dt);
+        self.update_flyers(dt);
+        self.update_blizzard(dt);
+    }
+
+    pub fn obstacles(&self) -> Vec<(Vec2, f32)> {
+        let mut v = vec![(HEARTH, 46.0), (COUNTER, 32.0)];
+        for g in &self.grills {
+            v.push((g.pos, 30.0));
+        }
+        for n in &self.nodes {
+            if n.alive() {
+                v.push((n.pos, n.kind.radius() * 0.75));
+            }
+        }
+        if self.workers.iter().any(|w| w.kind == WKind::Lumber) {
+            v.push((LUMBER_HUT, 44.0));
+        }
+        if self.workers.iter().any(|w| w.kind == WKind::Hunter) {
+            v.push((HUNTER_LODGE, 44.0));
+        }
+        if self.workers.iter().any(|w| w.kind == WKind::Runner) {
+            v.push((RUNNER_SHACK, 40.0));
+        }
+        if self.workers.iter().any(|w| w.kind == WKind::Miner) {
+            v.push((MINER_HUT, 44.0));
+        }
+        v
+    }
+
+    fn update_player(&mut self, input: &Input, dt: f32) {
+        let speed = self.speed();
+        let mut dir = input.dir;
+        if dir.length() > 1.0 {
+            dir = dir.normalize();
+        }
+        let target_v = dir * speed;
+        let prev_v = self.player.vel;
+        self.player.vel = prev_v + (target_v - prev_v) * (1.0 - (-14.0 * dt).exp());
+        let accel_x = (self.player.vel.x - prev_v.x) / dt.max(1e-4);
+
+        // stack lean spring: leans opposite to acceleration
+        let p = &mut self.player;
+        let stiff = 40.0;
+        let damp = 7.0;
+        p.lean_v += (-p.lean * stiff - p.lean_v * damp - accel_x * 0.0009) * dt;
+        p.lean += p.lean_v * dt;
+        p.lean = p.lean.clamp(-0.6, 0.6);
+
+        if self.player.vel.length() > 5.0 {
+            self.player.walk_t += dt * (6.0 + self.player.vel.length() / 25.0);
+            if self.player.vel.x.abs() > 4.0 {
+                self.player.face = self.player.vel.x.signum();
+            }
+        }
+        let old = self.player.pos;
+        let step = self.player.vel * dt;
+        let mut np = old + step;
+        // zone clamp, per axis for sliding
+        if !self.in_unlocked(np) {
+            let tx = vec2(old.x + step.x, old.y);
+            let ty = vec2(old.x, old.y + step.y);
+            np = if self.in_unlocked(tx) {
+                tx
+            } else if self.in_unlocked(ty) {
+                ty
+            } else {
+                old
+            };
+        }
+        for (c, r) in self.obstacles() {
+            let d = np - c;
+            let min = r + PLAYER_R;
+            let len = d.length();
+            if len < min && len > 0.001 {
+                np = c + d / len * min;
+            }
+        }
+        if !self.in_unlocked(np) {
+            np = old;
+        }
+        self.player.pos = np;
+
+        // attacks
+        self.player.swing -= dt;
+        self.player.swing_anim = (self.player.swing_anim - dt * 4.0).max(0.0);
+        self.player.hurt = (self.player.hurt - dt).max(0.0);
+        if self.player.swing <= 0.0 {
+            let full = self.player.stack.len() + self.inbound_player() >= self.cap();
+            let pos = self.player.pos;
+            let reach = 34.0;
+            let mut best: Option<(bool, usize, f32)> = None;
+            for (i, a) in self.animals.iter().enumerate() {
+                if !a.alive || !self.in_unlocked(a.pos) {
+                    continue;
+                }
+                let d = a.pos.distance(pos) - a.kind.radius();
+                if d < reach && best.map(|b| d < b.2).unwrap_or(true) {
+                    best = Some((true, i, d));
+                }
+            }
+            if best.is_none() && !full {
+                for (i, n) in self.nodes.iter().enumerate() {
+                    if !n.alive() {
+                        continue;
+                    }
+                    let d = n.pos.distance(pos) - n.kind.radius();
+                    if d < reach && best.map(|b| d < b.2).unwrap_or(true) {
+                        best = Some((false, i, d));
+                    }
+                }
+            }
+            if let Some((is_animal, i, _)) = best {
+                let dmg = AXE_DMG[self.axe_lv];
+                let tp = if is_animal { self.animals[i].pos } else { self.nodes[i].pos };
+                self.player.swing = SWING[self.axe_lv];
+                self.player.swing_anim = 1.0;
+                self.player.swing_dir = (tp - pos).normalize_or_zero();
+                if (tp.x - pos.x).abs() > 3.0 {
+                    self.player.face = (tp.x - pos.x).signum();
+                }
+                if is_animal {
+                    self.hit_animal(i, dmg as f32, pos);
+                } else {
+                    self.hit_node(i, dmg);
+                }
+            }
+        }
+    }
+
+    pub fn hit_node(&mut self, i: usize, dmg: i32) {
+        let n = &mut self.nodes[i];
+        let d = dmg.min(n.hp);
+        n.hp -= d;
+        n.shake = 1.0;
+        let item = n.kind.item();
+        let count = d as u32 * n.kind.per_hp();
+        let pos = n.pos;
+        let dead = n.hp <= 0;
+        if dead {
+            n.regrow = n.kind.regrow();
+        }
+        for _ in 0..count {
+            self.spawn_pickup(pos + vec2(0.0, 4.0), item, 0.12);
+        }
+        self.snd(Snd::Chop);
+        let c = if item == Item::Coal { Color::new(0.3, 0.3, 0.35, 1.0) } else { Color::new(0.55, 0.4, 0.25, 1.0) };
+        self.fx.push(Fx::Puff(pos + vec2(0.0, -10.0), c, 4));
+        if dead {
+            self.fx.push(Fx::Puff(pos + vec2(0.0, -30.0), Color::new(1.0, 1.0, 1.0, 1.0), 10));
+        }
+    }
+
+    pub fn hit_animal(&mut self, i: usize, dmg: f32, from: Vec2) {
+        let a = &mut self.animals[i];
+        a.hp -= dmg;
+        a.flash = 1.0;
+        let push = (a.pos - from).normalize_or_zero();
+        if a.kind != Beast::Boss {
+            a.vel += push * 120.0;
+        }
+        let pos = a.pos;
+        let kind = a.kind;
+        let dead = a.hp <= 0.0;
+        if dead {
+            a.alive = false;
+            a.respawn = match kind {
+                Beast::Boss => 240.0,
+                Beast::Bear => 30.0,
+                _ => 12.0,
+            };
+        }
+        self.snd(Snd::Hit);
+        self.fx.push(Fx::Puff(pos, Color::new(1.0, 1.0, 1.0, 1.0), 3));
+        if dead {
+            self.stats.kills += 1;
+            if kind == Beast::Boss {
+                self.stats.boss_kills += 1;
+                self.fx.push(Fx::Toast("FROSTJAW DEFEATED!".into(), "A mountain of meat!".into()));
+                self.fx.push(Fx::Shake(1.0));
+                self.fx.push(Fx::Vibrate(300));
+                self.snd(Snd::Roar);
+            }
+            self.snd(Snd::Kill);
+            self.fx.push(Fx::Puff(pos, Color::new(0.9, 0.95, 1.0, 1.0), 14));
+            for _ in 0..kind.meat() {
+                self.spawn_pickup(pos, Item::Raw, 0.2);
+            }
+        }
+    }
+
+    fn spawn_pickup(&mut self, pos: Vec2, item: Item, delay: f32) {
+        if self.pickups.len() > 1500 {
+            return;
+        }
+        let d = self.rng.dir();
+        let sp = self.rng.range(30.0, 110.0);
+        let vz = self.rng.range(140.0, 260.0);
+        self.pickups.push(Pickup { pos, z: 10.0, vz, vel: d * sp, item, delay, age: 0.0 });
+    }
+
+    fn spill(&mut self, n: usize) {
+        let mut spilled = 0;
+        for _ in 0..n {
+            if let Some(it) = self.player.stack.pop() {
+                let pos = self.player.pos;
+                let d = self.rng.dir();
+                let h = stack_top_h(self.player.stack.len());
+                self.pickups.push(Pickup {
+                    pos,
+                    z: h,
+                    vz: 120.0,
+                    vel: d * self.rng.range(80.0, 180.0),
+                    item: it,
+                    delay: 1.2,
+                    age: 0.0,
+                });
+                spilled += 1;
+            }
+        }
+        if spilled > 0 {
+            self.snd(Snd::Spill);
+            self.fx.push(Fx::Shake(0.35));
+            self.fx.push(Fx::Vibrate(60));
+            let p = self.player.pos;
+            self.text(p + vec2(0.0, -40.0), format!("-{spilled}"), Color::new(1.0, 0.3, 0.3, 1.0));
+        }
+    }
+
+    fn update_pickups(&mut self, dt: f32) {
+        let cap = self.cap();
+        let mut inbound = self.inbound_player();
+        let ppos = self.player.pos;
+        let mut i = 0;
+        while i < self.pickups.len() {
+            let pk = &mut self.pickups[i];
+            pk.age += dt;
+            pk.delay -= dt;
+            if pk.z > 0.0 || pk.vz > 0.0 {
+                pk.vz -= 700.0 * dt;
+                pk.z += pk.vz * dt;
+                pk.pos += pk.vel * dt;
+                if pk.z <= 0.0 {
+                    pk.z = 0.0;
+                    pk.vz = if pk.vz < -80.0 { -pk.vz * 0.3 } else { 0.0 };
+                    pk.vel *= 0.5;
+                }
+            } else {
+                pk.vel *= (1.0 - 6.0 * dt).max(0.0);
+                pk.pos += pk.vel * dt;
+            }
+            if pk.age > 120.0 {
+                self.pickups.swap_remove(i);
+                continue;
+            }
+            // player magnet
+            if pk.delay <= 0.0 && pk.pos.distance(ppos) < 75.0 && self.player.stack.len() + inbound < cap {
+                let it = pk.item;
+                let from = pk.pos;
+                let from_h = pk.z;
+                self.pickups.swap_remove(i);
+                self.player.stack.push(it);
+                inbound += 1;
+                self.flyers.push(Flyer { item: Some(it), from, from_h, to: FlyTo::Player, t: 0.0, dur: 0.28 });
+                let fill = self.player.stack.len() as f32 / cap as f32;
+                self.snd(Snd::Pop(fill));
+                if it == Item::Raw && !self.tut.cooked {
+                    // nothing; tutorial advances at grill
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    fn xfer_rate(n: usize) -> f32 {
+        (10.0 + n as f32 * 1.2).min(900.0)
+    }
+
+    /// Remove the top-most item of a kind from the player's stack.
+    fn take_from_stack(stack: &mut Vec<Item>, pred: impl Fn(Item) -> bool) -> Option<(Item, usize)> {
+        let idx = stack.iter().rposition(|&i| pred(i))?;
+        Some((stack.remove(idx), idx))
+    }
+
+    fn update_stations(&mut self, dt: f32) {
+        let ppos = self.player.pos;
+        let n = self.player.stack.len();
+        let rate = Self::xfer_rate(n);
+        let mut budget_used = false;
+        self.player.xfer += dt * rate;
+        let mut did = false;
+
+        // hearth: logs + coal
+        if ppos.distance(HEARTH) < 100.0 {
+            while self.player.xfer >= 1.0 {
+                let Some((it, idx)) = Self::take_from_stack(&mut self.player.stack, |i| i.fuel() > 0.0) else { break };
+                self.player.xfer -= 1.0;
+                did = true;
+                let h = SHOULDER_H + (idx / stack_cols(n).max(1)) as f32 * ITEM_H;
+                self.flyers.push(Flyer { item: Some(it), from: ppos, from_h: h, to: FlyTo::At(HEARTH, 30.0), t: 0.0, dur: 0.35 });
+                self.feed_hearth(it);
+                self.snd(Snd::Drop);
+            }
+            budget_used = true;
+        }
+        // grills: raw in, cooked out
+        for gi in 0..self.grills.len() {
+            let gp = self.grills[gi].pos;
+            if ppos.distance(gp) >= 72.0 {
+                continue;
+            }
+            budget_used = true;
+            while self.player.xfer >= 1.0 && self.grills[gi].raw < GRILL_RAW_CAP {
+                let Some((it, idx)) = Self::take_from_stack(&mut self.player.stack, |i| i == Item::Raw) else { break };
+                self.player.xfer -= 1.0;
+                did = true;
+                let h = SHOULDER_H + (idx / stack_cols(n).max(1)) as f32 * ITEM_H;
+                self.flyers.push(Flyer { item: Some(it), from: ppos, from_h: h, to: FlyTo::At(gp, 22.0), t: 0.0, dur: 0.3 });
+                self.grills[gi].raw += 1;
+                self.snd(Snd::Drop);
+            }
+            let cap = self.cap();
+            while self.player.xfer >= 1.0 && self.grills[gi].cooked > 0 && self.player.stack.len() + self.inbound_player() < cap {
+                self.player.xfer -= 1.0;
+                did = true;
+                self.grills[gi].cooked -= 1;
+                self.player.stack.push(Item::Cooked);
+                self.flyers.push(Flyer { item: Some(Item::Cooked), from: gp + vec2(0.0, 26.0), from_h: 10.0, to: FlyTo::Player, t: 0.0, dur: 0.25 });
+                let fill = self.player.stack.len() as f32 / cap as f32;
+                self.snd(Snd::Pop(fill));
+            }
+        }
+        // counter: cooked in
+        if ppos.distance(COUNTER) < 80.0 {
+            budget_used = true;
+            while self.player.xfer >= 1.0 && self.counter_meat < COUNTER_CAP {
+                let Some((it, idx)) = Self::take_from_stack(&mut self.player.stack, |i| i == Item::Cooked) else { break };
+                self.player.xfer -= 1.0;
+                did = true;
+                let h = SHOULDER_H + (idx / stack_cols(n).max(1)) as f32 * ITEM_H;
+                self.flyers.push(Flyer { item: Some(it), from: ppos, from_h: h, to: FlyTo::At(COUNTER, 26.0), t: 0.0, dur: 0.3 });
+                self.counter_meat += 1;
+                self.snd(Snd::Drop);
+            }
+        }
+        if !did || !budget_used {
+            self.player.xfer = self.player.xfer.min(1.0);
+        }
+
+        // coin pile
+        if ppos.distance(COIN_PILE) < 62.0 && self.coin_pile > 0 {
+            let rate = (15.0 + self.coin_pile as f32 * 1.5).min(5000.0);
+            self.player.coin_xfer += dt * rate;
+            let take = (self.player.coin_xfer as u64).min(self.coin_pile);
+            if take > 0 {
+                self.player.coin_xfer -= take as f32;
+                self.coin_pile -= take;
+                self.coins += take;
+                self.tut.got_coins = true;
+                let visual = take.min(6);
+                for _ in 0..visual {
+                    if self.flyers.len() < 500 {
+                        let off = vec2(self.rng.range(-14.0, 14.0), self.rng.range(-8.0, 8.0));
+                        self.flyers.push(Flyer { item: None, from: COIN_PILE + off, from_h: 6.0, to: FlyTo::Player, t: 0.0, dur: 0.3 });
+                    }
+                }
+                self.snd(Snd::Coin);
+            }
+        } else {
+            self.player.coin_xfer = 0.0;
+        }
+    }
+
+    fn feed_hearth(&mut self, it: Item) {
+        let cap = fuel_cap(self.hearth.level);
+        self.hearth.fuel = (self.hearth.fuel + it.fuel()).min(cap);
+        self.hearth.xp += it.fuel() as u64;
+        self.stats.logs += 1;
+        self.tut.fed_hearth = true;
+        while let Some(need) = self.xp_need() {
+            if self.hearth.xp < need {
+                break;
+            }
+            self.hearth.xp -= need;
+            self.hearth.level += 1;
+            let lv = self.hearth.level;
+            self.hearth.fuel = fuel_cap(lv);
+            self.snd(Snd::Level);
+            self.fx.push(Fx::Ring(HEARTH, Color::new(1.0, 0.7, 0.2, 1.0)));
+            self.fx.push(Fx::Vibrate(200));
+            if lv >= MAX_LEVEL {
+                self.thaw = true;
+                self.snd(Snd::Thaw);
+                self.fx.push(Fx::Toast("THE THAW!".into(), "The hearth burns so bright the snow melts!".into()));
+            } else {
+                let unlock = ZONES.iter().find(|z| z.level == lv).map(|z| format!("{} can be unlocked", z.name));
+                self.fx.push(Fx::Toast(format!("HEARTH LEVEL {lv}"), unlock.unwrap_or_else(|| "Warmer camp, hungrier survivors".into())));
+            }
+        }
+    }
+
+    fn update_pads(&mut self, dt: f32) {
+        let ppos = self.player.pos;
+        let mut on = None;
+        for i in 0..PADS.len() {
+            if !self.pad_ready(i) {
+                continue;
+            }
+            let d = ppos - PADS[i].pos;
+            let half = if matches!(PADS[i].effect, Effect::Zone(_)) { PAD_HALF * 1.3 } else { PAD_HALF };
+            if d.x.abs() < half && d.y.abs() < half {
+                on = Some(i);
+                break;
+            }
+        }
+        let Some(i) = on else {
+            self.player.pad_xfer = 0.0;
+            return;
+        };
+        if self.coins == 0 {
+            return;
+        }
+        let remaining = PADS[i].cost - self.pad_paid[i];
+        // drain the whole cost in about 1.6 seconds, minimum 20/s
+        let rate = (PADS[i].cost as f32 / 1.6).max(20.0);
+        self.player.pad_xfer += dt * rate;
+        let pay = (self.player.pad_xfer as u64).min(remaining).min(self.coins);
+        if pay == 0 {
+            return;
+        }
+        self.player.pad_xfer -= pay as f32;
+        self.coins -= pay;
+        self.pad_paid[i] += pay;
+        if self.flyers.len() < 500 {
+            self.flyers.push(Flyer { item: None, from: ppos, from_h: 40.0, to: FlyTo::At(PADS[i].pos, 0.0), t: 0.0, dur: 0.3 });
+        }
+        self.snd(Snd::Pay);
+        if self.pad_paid[i] >= PADS[i].cost {
+            self.complete_pad(i, true);
+        }
+    }
+
+    pub fn complete_pad(&mut self, i: usize, announce: bool) {
+        self.pad_done[i] = true;
+        self.pad_paid[i] = PADS[i].cost;
+        let def = &PADS[i];
+        match def.effect {
+            Effect::Pack(l) => self.pack_lv = self.pack_lv.max(l),
+            Effect::Boots(l) => self.boots_lv = self.boots_lv.max(l),
+            Effect::Axe(l) => self.axe_lv = self.axe_lv.max(l),
+            Effect::Grill => {
+                let n = self.grills.len();
+                if n < GRILL_POS.len() {
+                    self.grills.push(Grill { pos: GRILL_POS[n], raw: 0, cooked: 0, cook_t: 0.0 });
+                }
+            }
+            Effect::Worker(k) => {
+                let home = match k {
+                    WKind::Lumber => LUMBER_HUT,
+                    WKind::Hunter => HUNTER_LODGE,
+                    WKind::Runner => RUNNER_SHACK,
+                    WKind::Miner => MINER_HUT,
+                };
+                self.workers.push(Worker {
+                    kind: k,
+                    home,
+                    pos: home + vec2(0.0, 40.0),
+                    stack: Vec::new(),
+                    target: None,
+                    swing: 0.0,
+                    swing_anim: 0.0,
+                    walk_t: 0.0,
+                    face: 1.0,
+                    moving: false,
+                    xfer: 0.0,
+                });
+            }
+            Effect::Tent(n) => self.tent_cap += n,
+            Effect::Zone(z) => self.zones[z] = true,
+        }
+        if announce {
+            self.tut.bought = true;
+            self.snd(Snd::Unlock);
+            self.fx.push(Fx::Ring(def.pos, Color::new(1.0, 0.85, 0.3, 1.0)));
+            self.fx.push(Fx::Puff(def.pos, Color::new(1.0, 0.9, 0.5, 1.0), 18));
+            self.fx.push(Fx::Vibrate(120));
+            let sub = match def.effect {
+                Effect::Pack(l) => format!("Carry up to {} items!", PACK[l]),
+                Effect::Boots(_) => "You run faster".into(),
+                Effect::Axe(_) => "Chop and hunt faster".into(),
+                Effect::Grill => "Cook more meat".into(),
+                Effect::Worker(WKind::Lumber) => "A lumberjack feeds the hearth".into(),
+                Effect::Worker(WKind::Hunter) => "A hunter brings meat to the grills".into(),
+                Effect::Worker(WKind::Runner) => "A runner serves cooked meat".into(),
+                Effect::Worker(WKind::Miner) => "A miner brings coal to the hearth".into(),
+                Effect::Tent(n) => format!("Room for {n} more residents"),
+                Effect::Zone(_) => "New land to explore!".into(),
+            };
+            self.fx.push(Fx::Toast(format!("UNLOCKED: {}", def.label), sub));
+        }
+    }
+
+    fn update_hearth(&mut self, dt: f32) {
+        let mul = if self.blizzard.active > 0.0 { 3.0 } else { 1.0 };
+        let was = self.hearth.fuel > 0.0;
+        self.hearth.fuel = (self.hearth.fuel - burn_rate(self.hearth.level) * mul * dt).max(0.0);
+        self.cold = self.hearth.fuel <= 0.0;
+        if was && self.cold {
+            self.fx.push(Fx::Toast("THE HEARTH WENT OUT!".into(), "Survivors are freezing - bring logs!".into()));
+            self.snd(Snd::Freeze);
+        }
+    }
+
+    fn update_grills(&mut self, dt: f32) {
+        let ct = self.cook_time();
+        for g in &mut self.grills {
+            if g.raw > 0 && g.cooked < GRILL_COOKED_CAP {
+                g.cook_t += dt;
+                while g.cook_t >= ct && g.raw > 0 && g.cooked < GRILL_COOKED_CAP {
+                    g.cook_t -= ct;
+                    g.raw -= 1;
+                    g.cooked += 1;
+                    self.stats.meat += 1;
+                    self.tut.cooked = true;
+                }
+            } else {
+                g.cook_t = 0.0;
+            }
+        }
+    }
+
+    fn update_survivors(&mut self, dt: f32) {
+        let lv = self.hearth.level;
+        // spawning
+        self.spawn_t -= dt;
+        let max_q = 5 + lv as usize;
+        if self.spawn_t <= 0.0 {
+            self.spawn_t = (8.0 - 0.5 * lv as f32).max(2.5) * self.rng.range(0.8, 1.2);
+            let group = 1 + self.rng.int(1 + lv as u32 / 3) as usize;
+            for k in 0..group {
+                if self.queue_len() >= max_q {
+                    break;
+                }
+                let want = 1 + self.rng.int(1 + lv as u32 / 2);
+                let coat = self.rng.int(6) as u8;
+                self.survivors.push(Survivor {
+                    pos: vec2(830.0 + k as f32 * 30.0, QUEUE0.y + self.rng.range(-20.0, 20.0)),
+                    target: QUEUE0,
+                    state: SState::Walking,
+                    want,
+                    got: 0,
+                    warmth: 1.0,
+                    coat,
+                    t: 0.0,
+                    walk_t: self.rng.range(0.0, 5.0),
+                    face: -1.0,
+                    gone: false,
+                    frozen_once: false,
+                });
+            }
+        }
+        // queue targets
+        let mut slot = 0;
+        let cold = self.cold;
+        let price = self.price();
+        let mut eat_budget = true;
+        for i in 0..self.survivors.len() {
+            let s = &mut self.survivors[i];
+            s.t += dt;
+            match s.state {
+                SState::Walking | SState::Queue => {
+                    s.target = QUEUE0 + vec2(slot as f32 * 34.0, 0.0);
+                    slot += 1;
+                    if cold {
+                        s.warmth = (s.warmth - dt / 9.0).max(0.0);
+                    } else {
+                        s.warmth = (s.warmth + dt / 2.5).min(1.0);
+                    }
+                    if s.warmth <= 0.0 && !s.frozen_once {
+                        s.frozen_once = true;
+                        self.sounds.push(Snd::Freeze);
+                    }
+                    if s.warmth > 0.3 {
+                        s.frozen_once = false;
+                    }
+                }
+                _ => {}
+            }
+            let s = &mut self.survivors[i];
+            let frozen = s.warmth <= 0.0;
+            if !frozen {
+                let d = s.target - s.pos;
+                let spd = if s.state == SState::Leaving || s.state == SState::ToTent { 110.0 } else { 90.0 };
+                if d.length() > 3.0 {
+                    let mv = d.normalize() * spd * dt;
+                    s.pos += if mv.length() > d.length() { d } else { mv };
+                    s.walk_t += dt * 8.0;
+                    if d.x.abs() > 2.0 {
+                        s.face = d.x.signum();
+                    }
+                } else if s.state == SState::Walking {
+                    s.state = SState::Queue;
+                }
+            }
+            // front of the line eats
+            let s = &mut self.survivors[i];
+            if s.state == SState::Queue && slot == 1 && eat_budget && !frozen && s.pos.distance(QUEUE0) < 6.0 {
+                eat_budget = false;
+                if self.counter_meat > 0 {
+                    s.t += 0.0;
+                    // eat at a steady pace
+                    if s.t >= 0.18 {
+                        s.t = 0.0;
+                        self.counter_meat -= 1;
+                        s.got += 1;
+                        self.coin_pile += price;
+                        self.stats.coins_earned += price;
+                        self.flyers.push(Flyer { item: Some(Item::Cooked), from: COUNTER, from_h: 26.0, to: FlyTo::At(s.pos, 30.0), t: 0.0, dur: 0.22 });
+                        if self.flyers.len() < 500 {
+                            self.flyers.push(Flyer { item: None, from: s.pos, from_h: 30.0, to: FlyTo::At(COIN_PILE, 4.0), t: 0.0, dur: 0.35 });
+                        }
+                        if s.got >= s.want {
+                            s.state = SState::Happy;
+                            s.t = 0.0;
+                            self.stats.served += 1;
+                            self.tut.served = true;
+                            let p = s.pos;
+                            self.sounds.push(Snd::Coin);
+                            self.fx.push(Fx::Text(p + vec2(0.0, -50.0), format!("+{}", price * s.want as u64), Color::new(1.0, 0.85, 0.2, 1.0)));
+                        }
+                    }
+                }
+            }
+            let s = &mut self.survivors[i];
+            match s.state {
+                SState::Happy if s.t > 0.7 => {
+                    if self.residents + self.incoming_residents < self.tent_cap {
+                        self.incoming_residents += 1;
+                        let ti = (self.residents + self.incoming_residents - 1) as usize / 3;
+                        s.state = SState::ToTent;
+                        s.target = tent_pos(ti) + vec2(0.0, 20.0);
+                    } else {
+                        s.state = SState::Leaving;
+                        s.target = vec2(860.0, 300.0);
+                    }
+                }
+                SState::ToTent if s.pos.distance(s.target) < 5.0 => {
+                    s.gone = true;
+                    self.incoming_residents -= 1;
+                    self.residents += 1;
+                }
+                SState::Leaving if s.pos.distance(s.target) < 5.0 => s.gone = true,
+                _ => {}
+            }
+        }
+        self.survivors.retain(|s| !s.gone);
+
+        // resident income
+        if self.residents > 0 {
+            self.income_t += dt;
+            if self.income_t >= 10.0 {
+                self.income_t = 0.0;
+                let amt = (self.residents as u64 * price / 2).max(1);
+                self.coin_pile += amt;
+                self.stats.coins_earned += amt;
+                self.text(COIN_PILE + vec2(0.0, -30.0), format!("+{amt} rent"), Color::new(1.0, 0.85, 0.2, 1.0));
+            }
+        }
+    }
+
+    fn update_animals(&mut self, dt: f32) {
+        let ppos = self.player.pos;
+        let player_in = self.in_unlocked(ppos);
+        let mut swipes: Vec<(usize, Beast)> = Vec::new();
+        for i in 0..self.animals.len() {
+            let a = &mut self.animals[i];
+            a.flash = (a.flash - dt * 5.0).max(0.0);
+            a.swipe_anim = (a.swipe_anim - dt * 3.0).max(0.0);
+            if !a.alive {
+                a.respawn -= dt;
+                if a.respawn <= 0.0 {
+                    a.alive = true;
+                    a.hp = a.kind.hp();
+                    let p = self.rng.in_rect(a.area);
+                    a.pos = p;
+                    a.vel = Vec2::ZERO;
+                    self.fx.push(Fx::Puff(p, Color::new(1.0, 1.0, 1.0, 1.0), 6));
+                }
+                continue;
+            }
+            let to_p = ppos - a.pos;
+            let dist = to_p.length();
+            let speed = a.kind.speed();
+            a.wander_t -= dt;
+            let mut desired = a.vel;
+            match a.kind {
+                Beast::Rabbit if dist < 130.0 && player_in => {
+                    desired = -to_p.normalize_or_zero() * speed * 1.4;
+                }
+                Beast::Wolf | Beast::Bear if dist < 170.0 && player_in => {
+                    desired = to_p.normalize_or_zero() * speed;
+                }
+                Beast::Boss if dist < 260.0 && player_in => {
+                    desired = to_p.normalize_or_zero() * speed;
+                }
+                _ => {
+                    if a.wander_t <= 0.0 {
+                        a.wander_t = self.rng.range(1.5, 4.0);
+                        desired = if self.rng.f() < 0.35 { Vec2::ZERO } else { self.rng.dir() * speed * 0.5 };
+                        a.vel = desired;
+                    }
+                }
+            }
+            a.vel += (desired - a.vel) * (1.0 - (-4.0 * dt).exp());
+            let mut np = a.pos + a.vel * dt;
+            // stay in area (and out of camp center)
+            let ar = a.area;
+            if !ar.contains(np) {
+                np = vec2(np.x.clamp(ar.x, ar.x + ar.w), np.y.clamp(ar.y, ar.y + ar.h));
+                a.vel = -a.vel * 0.5;
+                a.wander_t = 0.0;
+            }
+            a.pos = np;
+            if a.vel.length() > 4.0 {
+                a.walk_t += dt * (4.0 + a.vel.length() / 15.0);
+                if a.vel.x.abs() > 2.0 {
+                    a.face = a.vel.x.signum();
+                }
+            }
+            // swipe player
+            a.swipe_cd -= dt;
+            let k = a.kind.swipe();
+            if k > 0 && player_in && dist < a.kind.radius() + PLAYER_R + 10.0 && a.swipe_cd <= 0.0 {
+                a.swipe_cd = if a.kind == Beast::Boss { 2.2 } else { 2.6 };
+                a.swipe_anim = 1.0;
+                swipes.push((k, a.kind));
+            }
+        }
+        for (k, kind) in swipes {
+            if kind == Beast::Boss {
+                self.snd(Snd::Roar);
+            }
+            self.player.hurt = 0.4;
+            self.spill(k);
+        }
+    }
+
+    fn update_nodes(&mut self, dt: f32) {
+        for n in &mut self.nodes {
+            n.shake = (n.shake - dt * 4.0).max(0.0);
+            n.pop = (n.pop - dt * 3.0).max(0.0);
+            if !n.alive() {
+                n.regrow -= dt;
+                if n.regrow <= 0.0 {
+                    n.hp = n.kind.hp();
+                    n.pop = 1.0;
+                }
+            }
+        }
+    }
+
+    fn update_workers(&mut self, dt: f32) {
+        let cap = self.worker_cap();
+        let wspeed = 115.0 + 6.0 * self.hearth.level as f32;
+        for wi in 0..self.workers.len() {
+            let kind = self.workers[wi].kind;
+            self.workers[wi].swing -= dt;
+            self.workers[wi].swing_anim = (self.workers[wi].swing_anim - dt * 4.0).max(0.0);
+            let wpos = self.workers[wi].pos;
+            let load = self.workers[wi].stack.len() + self.inbound_worker(wi);
+
+            // collect matching pickups nearby
+            let want_item = match kind {
+                WKind::Lumber => Some(Item::Log),
+                WKind::Miner => Some(Item::Coal),
+                WKind::Hunter => Some(Item::Raw),
+                WKind::Runner => None,
+            };
+            if let Some(wanted) = want_item {
+                let mut l = load;
+                let mut i = 0;
+                while i < self.pickups.len() && l < cap {
+                    let pk = &self.pickups[i];
+                    if pk.item == wanted && pk.delay <= 0.0 && pk.pos.distance(wpos) < 60.0 {
+                        let from = pk.pos;
+                        let fh = pk.z;
+                        self.pickups.swap_remove(i);
+                        self.workers[wi].stack.push(wanted);
+                        self.flyers.push(Flyer { item: Some(wanted), from, from_h: fh, to: FlyTo::Worker(wi), t: 0.0, dur: 0.28 });
+                        l += 1;
+                        continue;
+                    }
+                    i += 1;
+                }
+            }
+            let load = self.workers[wi].stack.len();
+            let full = load >= cap;
+
+            // decide destination
+            let mut dest: Option<Vec2> = None;
+            let mut arrive_r = 8.0;
+            match kind {
+                WKind::Lumber | WKind::Miner | WKind::Hunter => {
+                    let deliver_to = if kind == WKind::Hunter {
+                        // grill with least raw
+                        self.grills.iter().min_by_key(|g| g.raw).map(|g| g.pos).unwrap_or(GRILL_POS[0])
+                    } else {
+                        HEARTH
+                    };
+                    let has_target = self.workers[wi].target.is_some_and(|t| {
+                        if kind == WKind::Hunter {
+                            t < self.animals.len() && self.animals[t].alive && self.in_unlocked(self.animals[t].pos)
+                        } else {
+                            t < self.nodes.len() && self.nodes[t].alive()
+                        }
+                    });
+                    if full || (load > 0 && !has_target && self.find_worker_target(wi).is_none()) {
+                        dest = Some(deliver_to);
+                        arrive_r = if kind == WKind::Hunter { 60.0 } else { 85.0 };
+                        if wpos.distance(deliver_to) < arrive_r + 2.0 {
+                            // deposit
+                            self.workers[wi].xfer += dt * 14.0;
+                            while self.workers[wi].xfer >= 1.0 {
+                                self.workers[wi].xfer -= 1.0;
+                                let Some(it) = self.workers[wi].stack.pop() else { break };
+                                let h = stack_top_h(self.workers[wi].stack.len());
+                                self.flyers.push(Flyer { item: Some(it), from: wpos, from_h: h, to: FlyTo::At(deliver_to, 24.0), t: 0.0, dur: 0.3 });
+                                if kind == WKind::Hunter {
+                                    if let Some(g) = self.grills.iter_mut().min_by_key(|g| g.raw) {
+                                        g.raw += 1;
+                                    }
+                                } else {
+                                    self.feed_hearth(it);
+                                }
+                            }
+                            if self.workers[wi].stack.is_empty() {
+                                self.workers[wi].xfer = 0.0;
+                            }
+                        }
+                    } else {
+                        if !has_target {
+                            self.workers[wi].target = self.find_worker_target(wi);
+                        }
+                        if let Some(t) = self.workers[wi].target {
+                            let (tp, tr) = if kind == WKind::Hunter {
+                                (self.animals[t].pos, self.animals[t].kind.radius())
+                            } else {
+                                (self.nodes[t].pos, self.nodes[t].kind.radius())
+                            };
+                            let d = tp.distance(wpos) - tr;
+                            if d < 30.0 {
+                                if self.workers[wi].swing <= 0.0 {
+                                    self.workers[wi].swing = 0.6;
+                                    self.workers[wi].swing_anim = 1.0;
+                                    if (tp.x - wpos.x).abs() > 2.0 {
+                                        self.workers[wi].face = (tp.x - wpos.x).signum();
+                                    }
+                                    if kind == WKind::Hunter {
+                                        self.hit_animal(t, 1.5, wpos);
+                                    } else {
+                                        self.hit_node(t, 1);
+                                    }
+                                }
+                            } else {
+                                dest = Some(tp);
+                                arrive_r = tr + 20.0;
+                            }
+                        } else {
+                            dest = Some(self.workers[wi].home + vec2(0.0, 50.0));
+                        }
+                    }
+                }
+                WKind::Runner => {
+                    if load == 0 {
+                        // go to grill with most cooked
+                        let best = self.grills.iter().enumerate().max_by_key(|(_, g)| g.cooked).map(|(i, g)| (i, g.cooked));
+                        match best {
+                            Some((gi, c)) if c > 0 && self.counter_meat < COUNTER_CAP => {
+                                let gp = self.grills[gi].pos;
+                                dest = Some(gp + vec2(55.0, 0.0));
+                                if wpos.distance(gp) < 75.0 {
+                                    let take = (self.grills[gi].cooked as usize).min(cap);
+                                    self.grills[gi].cooked -= take as u32;
+                                    for k in 0..take {
+                                        self.workers[wi].stack.push(Item::Cooked);
+                                        if k < 12 {
+                                            self.flyers.push(Flyer { item: Some(Item::Cooked), from: gp, from_h: 15.0, to: FlyTo::Worker(wi), t: -(k as f32) * 0.04, dur: 0.25 });
+                                        }
+                                    }
+                                }
+                            }
+                            _ => dest = Some(self.workers[wi].home + vec2(0.0, 50.0)),
+                        }
+                    } else {
+                        dest = Some(COUNTER + vec2(-10.0, 55.0));
+                        if wpos.distance(COUNTER) < 80.0 {
+                            self.workers[wi].xfer += dt * 16.0;
+                            while self.workers[wi].xfer >= 1.0 && self.counter_meat < COUNTER_CAP {
+                                self.workers[wi].xfer -= 1.0;
+                                let Some(it) = self.workers[wi].stack.pop() else { break };
+                                let h = stack_top_h(self.workers[wi].stack.len());
+                                self.flyers.push(Flyer { item: Some(it), from: wpos, from_h: h, to: FlyTo::At(COUNTER, 26.0), t: 0.0, dur: 0.3 });
+                                self.counter_meat += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let w = &mut self.workers[wi];
+            w.moving = false;
+            if let Some(d) = dest {
+                let v = d - w.pos;
+                let len = v.length();
+                if len > arrive_r.min(10.0) {
+                    let step = (wspeed * dt).min(len);
+                    w.pos += v / len * step;
+                    w.walk_t += dt * 9.0;
+                    w.moving = true;
+                    if v.x.abs() > 2.0 {
+                        w.face = v.x.signum();
+                    }
+                }
+            }
+        }
+    }
+
+    fn find_worker_target(&self, wi: usize) -> Option<usize> {
+        let w = &self.workers[wi];
+        let taken: Vec<usize> = self.workers.iter().enumerate().filter(|(j, o)| *j != wi && o.kind == w.kind).filter_map(|(_, o)| o.target).collect();
+        let mut best: Option<(usize, f32)> = None;
+        if w.kind == WKind::Hunter {
+            for (i, a) in self.animals.iter().enumerate() {
+                if !a.alive || a.kind == Beast::Boss || !self.in_unlocked(a.pos) || taken.contains(&i) {
+                    continue;
+                }
+                let d = a.pos.distance(w.pos);
+                if best.is_none_or(|b| d < b.1) {
+                    best = Some((i, d));
+                }
+            }
+        } else {
+            let want = if w.kind == WKind::Miner { NodeKind::CoalRock } else { NodeKind::Pine };
+            for (i, n) in self.nodes.iter().enumerate() {
+                let ok_kind = if want == NodeKind::Pine { n.kind != NodeKind::CoalRock } else { n.kind == NodeKind::CoalRock };
+                if !n.alive() || !ok_kind || !self.zones[n.zone] || taken.contains(&i) {
+                    continue;
+                }
+                let d = n.pos.distance(w.pos);
+                if best.is_none_or(|b| d < b.1) {
+                    best = Some((i, d));
+                }
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    fn update_flyers(&mut self, dt: f32) {
+        for f in &mut self.flyers {
+            f.t += dt / f.dur;
+        }
+        self.flyers.retain(|f| f.t < 1.0);
+    }
+
+    fn update_blizzard(&mut self, dt: f32) {
+        if self.hearth.level < 2 {
+            return;
+        }
+        let b = &mut self.blizzard;
+        if b.active > 0.0 {
+            b.active -= dt;
+            if b.active <= 0.0 {
+                b.timer = self.rng.range(170.0, 240.0);
+                b.warned = false;
+            }
+            return;
+        }
+        b.timer -= dt;
+        if b.timer < 10.0 && !b.warned {
+            b.warned = true;
+            self.fx.push(Fx::Toast("BLIZZARD INCOMING".into(), "The hearth will burn 3x faster - stock up!".into()));
+            self.sounds.push(Snd::Blizzard);
+        }
+        if b.timer <= 0.0 {
+            b.active = 30.0;
+        }
+    }
+
+    // ───────────────────── guidance ─────────────────────
+
+    /// The current objective text and where to point.
+    pub fn objective(&self) -> Option<(String, Vec2)> {
+        let logs = self.count(Item::Log) + self.count(Item::Coal);
+        let raw = self.count(Item::Raw);
+        let cooked = self.count(Item::Cooked);
+        let fuel_frac = self.hearth.fuel / fuel_cap(self.hearth.level);
+        if self.cold {
+            return Some(("The hearth is out! Bring logs!".into(), HEARTH));
+        }
+        if fuel_frac < 0.2 && self.tut.bought {
+            return Some(("Hearth is running low - feed it logs".into(), HEARTH));
+        }
+        if !self.tut.fed_hearth {
+            if logs >= 3 {
+                return Some(("Carry the logs to the hearth".into(), HEARTH));
+            }
+            return self.nearest_node(NodeKind::Pine).map(|p| ("Walk into trees to chop wood".to_string(), p));
+        }
+        if !self.tut.cooked {
+            if raw > 0 {
+                return Some(("Drop the raw meat on the grill".into(), self.grills[0].pos));
+            }
+            if self.grills[0].raw > 0 {
+                return Some(("Wait for the meat to cook".into(), self.grills[0].pos));
+            }
+            return self.nearest_animal().map(|p| ("Hunt rabbits for meat".to_string(), p));
+        }
+        if !self.tut.served {
+            if cooked > 0 {
+                return Some(("Serve the freezing survivors".into(), COUNTER));
+            }
+            if self.grills.iter().any(|g| g.cooked > 0) {
+                return Some(("Pick up the cooked meat".into(), self.grills[0].pos));
+            }
+            if raw > 0 {
+                return Some(("Drop the raw meat on the grill".into(), self.grills[0].pos));
+            }
+            return self.nearest_animal().map(|p| ("Hunt for more meat".to_string(), p));
+        }
+        if !self.tut.got_coins && self.coin_pile > 0 {
+            return Some(("Collect your coins".into(), COIN_PILE));
+        }
+        if !self.tut.bought {
+            if let Some(i) = (0..PADS.len()).find(|&i| self.pad_ready(i)) {
+                if self.coins >= PADS[i].cost - self.pad_paid[i] {
+                    return Some((format!("Stand on the pad: {}", PADS[i].label), PADS[i].pos));
+                }
+            }
+            return Some(("Earn coins: cook and serve meat".into(), COUNTER));
+        }
+        None
+    }
+
+    fn nearest_node(&self, kind: NodeKind) -> Option<Vec2> {
+        let p = self.player.pos;
+        self.nodes.iter().filter(|n| n.alive() && n.kind == kind && self.zones[n.zone]).min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p))).map(|n| n.pos)
+    }
+    fn nearest_animal(&self) -> Option<Vec2> {
+        let p = self.player.pos;
+        self.animals
+            .iter()
+            .filter(|a| a.alive && a.kind != Beast::Boss && self.in_unlocked(a.pos))
+            .min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p)))
+            .map(|a| a.pos)
+    }
+
+    // ───────────────────── save / load ─────────────────────
+
+    pub fn to_save(&self) -> String {
+        let mut s = String::new();
+        s.push_str("v 1\n");
+        s.push_str(&format!("coins {}\n", self.coins));
+        s.push_str(&format!("pile {}\n", self.coin_pile));
+        s.push_str(&format!("hearth {} {} {}\n", self.hearth.level, self.hearth.xp, self.hearth.fuel));
+        s.push_str(&format!("counter {}\n", self.counter_meat));
+        s.push_str(&format!("residents {}\n", self.residents));
+        s.push_str(&format!("time {}\n", self.time));
+        s.push_str(&format!(
+            "stats {} {} {} {} {} {}\n",
+            self.stats.served, self.stats.logs, self.stats.meat, self.stats.kills, self.stats.coins_earned, self.stats.boss_kills
+        ));
+        let stack: String = self.player.stack.iter().map(|i| i.code()).collect();
+        s.push_str(&format!("stack {stack}\n"));
+        for (i, g) in self.grills.iter().enumerate() {
+            s.push_str(&format!("grill {i} {} {}\n", g.raw, g.cooked));
+        }
+        for (i, p) in PADS.iter().enumerate() {
+            if self.pad_paid[i] > 0 {
+                s.push_str(&format!("pad {} {} {}\n", p.id, self.pad_paid[i], self.pad_done[i] as u8));
+            }
+        }
+        let t = &self.tut;
+        s.push_str(&format!("tut {} {} {} {} {}\n", t.fed_hearth as u8, t.cooked as u8, t.served as u8, t.got_coins as u8, t.bought as u8));
+        s
+    }
+
+    pub fn load(save: &str, seed: u64) -> Option<Game> {
+        let mut g = Game::new(seed);
+        let mut ok = false;
+        let mut grills: Vec<(usize, u32, u32)> = Vec::new();
+        // first pass: pads (they rebuild structures)
+        for line in save.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.first() == Some(&"pad") && parts.len() >= 4 {
+                if let Some(i) = pad_index(parts[1]) {
+                    let paid: u64 = parts[2].parse().unwrap_or(0);
+                    if parts[3] == "1" {
+                        g.complete_pad(i, false);
+                    } else {
+                        g.pad_paid[i] = paid.min(PADS[i].cost.saturating_sub(1));
+                    }
+                }
+            }
+        }
+        for line in save.lines() {
+            let p: Vec<&str> = line.split_whitespace().collect();
+            let num = |k: usize| -> f64 { p.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) };
+            match p.first().copied() {
+                Some("v") => ok = true,
+                Some("coins") => g.coins = num(1) as u64,
+                Some("pile") => g.coin_pile = num(1) as u64,
+                Some("hearth") => {
+                    g.hearth.level = (num(1) as u8).clamp(1, MAX_LEVEL);
+                    g.hearth.xp = num(2) as u64;
+                    g.hearth.fuel = num(3) as f32;
+                    g.thaw = g.hearth.level >= MAX_LEVEL;
+                }
+                Some("counter") => g.counter_meat = num(1) as u32,
+                Some("residents") => g.residents = (num(1) as u32).min(g.tent_cap),
+                Some("time") => g.time = num(1) as f32,
+                Some("stats") => {
+                    g.stats.served = num(1) as u64;
+                    g.stats.logs = num(2) as u64;
+                    g.stats.meat = num(3) as u64;
+                    g.stats.kills = num(4) as u64;
+                    g.stats.coins_earned = num(5) as u64;
+                    g.stats.boss_kills = num(6) as u64;
+                }
+                Some("stack") => {
+                    if let Some(s) = p.get(1) {
+                        g.player.stack = s.chars().filter_map(Item::from_code).collect();
+                        let cap = g.cap();
+                        g.player.stack.truncate(cap);
+                    }
+                }
+                Some("grill") => grills.push((num(1) as usize, num(2) as u32, num(3) as u32)),
+                Some("tut") => {
+                    g.tut.fed_hearth = num(1) > 0.0;
+                    g.tut.cooked = num(2) > 0.0;
+                    g.tut.served = num(3) > 0.0;
+                    g.tut.got_coins = num(4) > 0.0;
+                    g.tut.bought = num(5) > 0.0;
+                }
+                _ => {}
+            }
+        }
+        for (i, r, c) in grills {
+            if let Some(gr) = g.grills.get_mut(i) {
+                gr.raw = r;
+                gr.cooked = c;
+            }
+        }
+        if ok { Some(g) } else { None }
+    }
+
+    pub fn drain_sounds(&mut self) -> Vec<Snd> {
+        std::mem::take(&mut self.sounds)
+    }
+    pub fn drain_fx(&mut self) -> Vec<Fx> {
+        std::mem::take(&mut self.fx)
+    }
+}
+
+// ───────────────────────────── autoplay bot ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Goal {
+    None,
+    Hearth,
+    Counter,
+    Coins,
+    Pad(usize),
+    Grill(usize),
+    Chop,
+    Hunt,
+}
+
+/// A greedy autoplayer. Used by the balance test and the title-screen attract mode.
+pub struct Bot {
+    pub goal: Goal,
+    pub t: f32,
+    target: Option<usize>,
+    last_pos: Vec2,
+    still: f32,
+    detour: f32,
+    detour_dir: Vec2,
+    rng: Rng,
+}
+
+impl Default for Bot {
+    fn default() -> Self {
+        Bot { goal: Goal::None, t: 0.0, target: None, last_pos: Vec2::ZERO, still: 0.0, detour: 0.0, detour_dir: Vec2::ZERO, rng: Rng(99) }
+    }
+}
+
+impl Bot {
+    pub fn input(&mut self, g: &Game, dt: f32) -> Input {
+        self.t += dt;
+        if self.done(g) || self.t > 40.0 {
+            self.goal = self.choose(g);
+            self.t = 0.0;
+            self.target = None;
+        }
+        let p = g.player.pos;
+        let dest = match self.goal {
+            Goal::None => None,
+            Goal::Hearth => Some(HEARTH + (p - HEARTH).normalize_or_zero() * 60.0),
+            Goal::Counter => Some(COUNTER + vec2(0.0, 50.0)),
+            Goal::Coins => Some(COIN_PILE),
+            Goal::Pad(i) => Some(PADS[i].pos),
+            Goal::Grill(i) => Some(g.grills[i].pos + vec2(50.0, 0.0)),
+            Goal::Chop => {
+                let valid = self.target.is_some_and(|t| t < g.nodes.len() && g.nodes[t].alive());
+                if !valid {
+                    let want_coal = g.zones[2] && g.count(Item::Coal) < g.count(Item::Log);
+                    self.target = g
+                        .nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.alive() && g.zones[n.zone] && (n.kind == NodeKind::CoalRock) == want_coal)
+                        .min_by(|a, b| a.1.pos.distance(p).total_cmp(&b.1.pos.distance(p)))
+                        .map(|(i, _)| i)
+                        .or_else(|| {
+                            g.nodes
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, n)| n.alive() && g.zones[n.zone])
+                                .min_by(|a, b| a.1.pos.distance(p).total_cmp(&b.1.pos.distance(p)))
+                                .map(|(i, _)| i)
+                        });
+                }
+                self.target.map(|t| g.nodes[t].pos)
+            }
+            Goal::Hunt => {
+                let valid = self.target.is_some_and(|t| g.animals[t].alive && g.in_unlocked(g.animals[t].pos));
+                if !valid {
+                    let boss_ok = g.cap() >= 1000;
+                    self.target = g
+                        .animals
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| a.alive && g.in_unlocked(a.pos) && (a.kind != Beast::Boss || boss_ok))
+                        .min_by(|a, b| {
+                            let sa = a.1.pos.distance(p) / (a.1.kind.meat() as f32).sqrt();
+                            let sb = b.1.pos.distance(p) / (b.1.kind.meat() as f32).sqrt();
+                            sa.total_cmp(&sb)
+                        })
+                        .map(|(i, _)| i);
+                }
+                // also scoop up loose meat
+                let loose = g.pickups.iter().filter(|pk| pk.item == Item::Raw).min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p)));
+                match (loose, self.target) {
+                    (Some(pk), _) if pk.pos.distance(p) < 250.0 => Some(pk.pos),
+                    (_, Some(t)) => Some(g.animals[t].pos),
+                    (Some(pk), None) => Some(pk.pos),
+                    _ => None,
+                }
+            }
+        };
+        let mut dir = match dest {
+            Some(d) if d.distance(p) > 6.0 => (d - p).normalize(),
+            _ => Vec2::ZERO,
+        };
+        // steer around obstacles that sit between us and the destination
+        if dir != Vec2::ZERO {
+            let to_dest = dest.unwrap().distance(p);
+            let mut steer = Vec2::ZERO;
+            for (c, r) in g.obstacles() {
+                let v = c - p;
+                let d = v.length();
+                let clear = r + PLAYER_R + 18.0;
+                if d < clear + 30.0 && d < to_dest && v.dot(dir) > 0.0 {
+                    let perp = vec2(-v.y, v.x) / d.max(0.01);
+                    let side = if perp.dot(dir) >= 0.0 { 1.0 } else { -1.0 };
+                    let lateral = (v - dir * v.dot(dir)).length();
+                    if lateral < clear {
+                        steer += perp * side * (1.0 - lateral / clear) * 2.0;
+                    }
+                }
+            }
+            dir = (dir + steer).normalize_or_zero();
+        }
+        // stuck detection: if we want to move but are not, take a random detour
+        let moved = p.distance(self.last_pos);
+        self.last_pos = p;
+        if dir != Vec2::ZERO && moved < 0.5 {
+            self.still += dt;
+        } else {
+            self.still = 0.0;
+        }
+        if self.still > 0.6 {
+            self.still = 0.0;
+            self.detour = 0.8;
+            let side = if self.rng.f() < 0.5 { 1.0 } else { -1.0 };
+            self.detour_dir = (vec2(-dir.y, dir.x) * side - dir * 0.3).normalize_or_zero();
+        }
+        if self.detour > 0.0 {
+            self.detour -= dt;
+            dir = self.detour_dir;
+        }
+        Input { dir }
+    }
+
+    fn done(&self, g: &Game) -> bool {
+        let full = g.player.stack.len() >= g.cap();
+        match self.goal {
+            Goal::None => true,
+            Goal::Hearth => g.count(Item::Log) + g.count(Item::Coal) == 0,
+            Goal::Counter => g.count(Item::Cooked) == 0 || g.counter_meat >= COUNTER_CAP,
+            Goal::Coins => g.coin_pile == 0,
+            Goal::Pad(i) => g.pad_done[i] || g.coins == 0,
+            Goal::Grill(i) => g.count(Item::Raw) == 0 && (g.grills[i].cooked == 0 || full),
+            Goal::Chop | Goal::Hunt => full || (self.t > 25.0 && !g.player.stack.is_empty()),
+        }
+    }
+
+    fn choose(&self, g: &Game) -> Goal {
+        let logs = g.count(Item::Log) + g.count(Item::Coal);
+        let raw = g.count(Item::Raw);
+        let cooked = g.count(Item::Cooked);
+        let cap = g.cap();
+        let fuel_frac = g.hearth.fuel / fuel_cap(g.hearth.level);
+        if fuel_frac < 0.15 && logs == 0 && g.player.stack.len() < cap {
+            return Goal::Chop;
+        }
+        if logs > 0 && (fuel_frac < 0.4 || logs * 2 >= g.player.stack.len()) {
+            return Goal::Hearth;
+        }
+        if cooked > 0 && g.counter_meat < COUNTER_CAP {
+            return Goal::Counter;
+        }
+        if g.coin_pile > 0 && (g.coin_pile >= 20 || g.player.stack.is_empty()) {
+            return Goal::Coins;
+        }
+        // cheapest affordable pad
+        let mut best: Option<(usize, u64)> = None;
+        for i in 0..PADS.len() {
+            if g.pad_ready(i) {
+                let rem = PADS[i].cost - g.pad_paid[i];
+                if g.coins >= rem && best.is_none_or(|b| rem < b.1) {
+                    best = Some((i, rem));
+                }
+            }
+        }
+        if let Some((i, _)) = best {
+            return Goal::Pad(i);
+        }
+        if raw > 0 {
+            let gi = (0..g.grills.len()).min_by_key(|&i| g.grills[i].raw).unwrap_or(0);
+            return Goal::Grill(gi);
+        }
+        if let Some(gi) = (0..g.grills.len()).filter(|&i| g.grills[i].cooked >= 4).max_by_key(|&i| g.grills[i].cooked) {
+            if g.player.stack.len() < cap {
+                return Goal::Grill(gi);
+            }
+        }
+        if logs > 0 {
+            return Goal::Hearth;
+        }
+        let meat_supply: u32 = g.grills.iter().map(|gr| gr.raw + gr.cooked).sum::<u32>() + g.counter_meat;
+        let hungry = g.queue_len() > 0;
+        if fuel_frac < 0.5 || (!hungry && meat_supply > 20) || (meat_supply > 60) {
+            Goal::Chop
+        } else {
+            Goal::Hunt
+        }
+    }
+}
+
+// ───────────────────────────── tests ─────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_requirements_exist() {
+        for p in PADS {
+            for r in p.req {
+                assert!(pad_index(r).is_some(), "pad {} requires missing {}", p.id, r);
+            }
+        }
+    }
+
+    #[test]
+    fn save_roundtrip() {
+        let mut g = Game::new(7);
+        g.coins = 1234;
+        g.complete_pad(0, false);
+        g.player.stack = vec![Item::Log, Item::Raw, Item::Cooked];
+        g.hearth.level = 3;
+        let s = g.to_save();
+        let h = Game::load(&s, 7).expect("load");
+        assert_eq!(h.coins, 1234);
+        assert_eq!(h.pack_lv, 1);
+        assert_eq!(h.player.stack.len(), 3);
+        assert_eq!(h.hearth.level, 3);
+    }
+
+    /// Plays the whole game with the greedy bot and prints a pacing report.
+    /// Run with: cargo test --release bot_plays -- --nocapture
+    #[test]
+    fn bot_plays_through() {
+        let mut g = Game::new(42);
+        let mut bot = Bot::default();
+        let dt = 1.0 / 30.0;
+        let mut last_level = 1;
+        let mut done_count = 0;
+        let minutes = 120.0;
+        let mut cold_time = 0.0;
+        let mut t = 0.0;
+        while t < minutes * 60.0 {
+            let inp = bot.input(&g, dt);
+            g.update(&inp, dt);
+            g.sounds.clear();
+            g.fx.clear();
+            t += dt;
+            if g.cold {
+                cold_time += dt;
+            }
+            if std::env::var("BOT_TRACE").is_ok() && (t as u32) % 20 == 0 && ((t - dt) as u32) % 20 != 0 {
+                println!("  t={:.0}s goal={:?} pos=({:.0},{:.0}) stack={} fuel={:.1} coins={} pile={} counter={} q={}", t, bot.goal, g.player.pos.x, g.player.pos.y, g.player.stack.len(), g.hearth.fuel, g.coins, g.coin_pile, g.counter_meat, g.queue_len());
+            }
+            if g.hearth.level != last_level {
+                last_level = g.hearth.level;
+                println!("{:6.1} min  HEARTH LEVEL {}  coins {}  served {}", t / 60.0, last_level, g.coins, g.stats.served);
+            }
+            let d = g.pad_done.iter().filter(|d| **d).count();
+            if d != done_count {
+                done_count = d;
+                let last = (0..PADS.len()).filter(|&i| g.pad_done[i]).max_by_key(|&i| g.pad_paid[i]).unwrap();
+                let _ = last;
+                println!("{:6.1} min  pads done {:2}  (stack cap {})", t / 60.0, d, g.cap());
+            }
+            if g.thaw && g.pad_done.iter().all(|d| *d) {
+                break;
+            }
+        }
+        println!(
+            "END {:.1} min: level {} pads {}/{} coins {} served {} logs {} kills {} boss {} cold {:.0}s residents {}",
+            t / 60.0,
+            g.hearth.level,
+            done_count,
+            PADS.len(),
+            g.coins,
+            g.stats.served,
+            g.stats.logs,
+            g.stats.kills,
+            g.stats.boss_kills,
+            cold_time,
+            g.residents
+        );
+        assert!(g.hearth.level >= 5, "bot should make real progress");
+    }
+}

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hearthpile - stack it, burn it, survive</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="description" content="An idle-arcade survival game: chop, hunt, stack a ridiculous tower of meat and keep the hearth burning. Written in Rust.">
+  <meta name="theme-color" content="#1b2a4a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <style>
+    html, body, canvas {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; position: fixed;
+      background: #1b2a4a;
+      touch-action: none; -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+      overscroll-behavior: none;
+    }
+    canvas:focus { outline: none; }
+    #loading {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 12px;
+      color: #ffd95a; font: 700 28px system-ui, sans-serif; letter-spacing: 2px;
+      pointer-events: none;
+    }
+    #loading small { color: #cfe0ff; font-size: 14px; letter-spacing: 0; font-weight: 400; }
+  </style>
+</head>
+<body>
+  <canvas id="glcanvas" tabindex="1"></canvas>
+  <div id="loading">HEARTHPILE<small>lighting the fire...</small></div>
+  <script src="mq_js_bundle.js?v=7"></script>
+  <script src="hearthpile.js?v=7"></script>
+  <script>
+    load("hearthpile.wasm?v=7");
+    // hide the loading label once the first frames are drawn
+    (function wait() {
+      if (typeof wasm_exports !== "undefined" && wasm_exports) {
+        setTimeout(function () { document.getElementById("loading").remove(); }, 400);
+      } else { setTimeout(wait, 100); }
+    })();
+    document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
+  </script>
+</body>
+</html>

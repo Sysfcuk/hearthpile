@@ -1,0 +1,4 @@
+/target
+hearthpile_save.txt
+/web/hearthpile.wasm
+/web/mq_js_bundle.js
