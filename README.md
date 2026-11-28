@@ -20,6 +20,12 @@ Other features:
 * **Offline earnings**: your residents and helpers keep working while you're away.
 * **Installable**: add it to your home screen and it runs full-screen and offline (a PWA).
 * Settings for music, sound and vibration.
+* **Rescues:** frozen survivors appear out in the wilds (look for the blue markers at the screen
+  edge). Stand by them to thaw them, then lead the conga line home for a reward.
+* **Supply drops:** crates parachute in with a beacon. Get there before they disappear.
+* **Quests:** three rotating goals with coin rewards.
+* The camp grows lanterns, banners, barrels and snowmen as the hearth levels up. Shadows follow
+  the sun, the aurora comes out at night, and boots and axes change look as you upgrade them.
 
 The game copies the *kind of ad* used to market some survival 4X games, the "idle arcade"
 playable you can't actually play in the real game. It is an original game: name, art, map and

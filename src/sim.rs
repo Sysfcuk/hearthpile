@@ -539,6 +539,9 @@ pub enum Snd {
     Kill,
     Thaw,
     Roar,
+    Rescue,
+    Crate,
+    Quest,
 }
 
 pub enum Fx {
@@ -548,6 +551,8 @@ pub enum Fx {
     Shake(f32),
     Ring(Vec2, Color),
     Vibrate(u32),
+    /// Coins fly from this world position up into the HUD counter.
+    CoinBurst(Vec2, u32),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -563,6 +568,81 @@ pub struct Stats {
     pub kills: u64,
     pub coins_earned: u64,
     pub boss_kills: u64,
+    pub rescued: u64,
+    pub crates: u64,
+    pub quests: u64,
+}
+
+// ───────────────────────────── rescues, supply drops, quests ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StrState {
+    Frozen,
+    Following,
+    Home,
+}
+
+/// A survivor frozen out in the wilds. Thaw them, then lead them to the fire.
+pub struct Stranger {
+    pub pos: Vec2,
+    pub thaw: f32,
+    pub state: StrState,
+    pub coat: u8,
+    pub walk_t: f32,
+    pub face: f32,
+    pub t: f32,
+    pub target: Vec2,
+    pub gone: bool,
+}
+
+/// A supply crate that parachutes into a random unlocked spot.
+pub struct Crate {
+    pub pos: Vec2,
+    pub z: f32,
+    pub landed: bool,
+    pub t: f32,
+    pub opened: bool,
+    pub open_t: f32,
+}
+pub const CRATE_LIFETIME: f32 = 150.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum QKind {
+    Serve,
+    Hunt,
+    Fuel,
+    Rescue,
+    Crate,
+    Earn,
+}
+impl QKind {
+    pub const ALL: [QKind; 6] = [QKind::Serve, QKind::Hunt, QKind::Fuel, QKind::Rescue, QKind::Crate, QKind::Earn];
+    pub fn idx(self) -> usize {
+        QKind::ALL.iter().position(|k| *k == self).unwrap_or(0)
+    }
+}
+
+pub struct Quest {
+    pub kind: QKind,
+    pub target: u64,
+    pub base: u64,
+    pub reward: u64,
+    /// 0 while active; counts up after completion until it is replaced.
+    pub done_t: f32,
+}
+impl Quest {
+    pub fn text(&self) -> String {
+        let n = self.target;
+        let pl = |one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
+        match self.kind {
+            QKind::Serve => format!("Feed {n} survivors"),
+            QKind::Hunt => format!("Hunt {n} beasts"),
+            QKind::Fuel => format!("Burn {n} fuel"),
+            QKind::Rescue => format!("Rescue {n} frozen {}", pl("survivor", "survivors")),
+            QKind::Crate => format!("Open {n} supply {}", pl("crate", "crates")),
+            QKind::Earn => format!("Earn {n} coins"),
+        }
+    }
 }
 
 pub struct Blizzard {
@@ -618,6 +698,11 @@ pub struct Game {
     pub cold: bool,
     pub sounds: Vec<Snd>,
     pub fx: Vec<Fx>,
+    pub strangers: Vec<Stranger>,
+    pub stranger_t: f32,
+    pub crates: Vec<Crate>,
+    pub crate_t: f32,
+    pub quests: Vec<Quest>,
 }
 
 pub const COUNTER_CAP: u32 = 150;
@@ -737,6 +822,11 @@ impl Game {
             cold: false,
             sounds: Vec::new(),
             fx: Vec::new(),
+            strangers: Vec::new(),
+            stranger_t: 25.0,
+            crates: Vec::new(),
+            crate_t: 60.0,
+            quests: Vec::new(),
         }
     }
 
@@ -870,6 +960,282 @@ impl Game {
         self.update_workers(dt);
         self.update_flyers(dt);
         self.update_blizzard(dt);
+        self.update_strangers(dt);
+        self.update_crates(dt);
+        self.update_quests(dt);
+    }
+
+    fn random_wild_spot(&mut self, min_d: f32, max_d: f32) -> Option<Vec2> {
+        for _ in 0..40 {
+            let z = self.rng.int(6) as usize;
+            if !self.zones[z] {
+                continue;
+            }
+            let r = zone_rect(z);
+            let inner = Rect::new(r.x + 70.0, r.y + 70.0, r.w - 140.0, r.h - 140.0);
+            let p = self.rng.in_rect(inner);
+            let d = p.distance(HEARTH);
+            if d < min_d || d > max_d || !self.in_unlocked(p) {
+                continue;
+            }
+            if self.nodes.iter().any(|n| n.alive() && n.pos.distance(p) < 45.0) {
+                continue;
+            }
+            // never inside the camp itself (queue, tents, huts, stations)
+            if Rect::new(-620.0, -260.0, 1420.0, 760.0).contains(p) {
+                continue;
+            }
+            if PADS.iter().any(|pd| pd.pos.distance(p) < 70.0) {
+                continue;
+            }
+            return Some(p);
+        }
+        None
+    }
+
+    fn update_strangers(&mut self, dt: f32) {
+        if self.tut.bought {
+            self.stranger_t -= dt;
+            if self.stranger_t <= 0.0 {
+                self.stranger_t = self.rng.range(35.0, 65.0);
+                let frozen = self.strangers.iter().filter(|s| s.state == StrState::Frozen).count();
+                if frozen < 2 {
+                    if let Some(p) = self.random_wild_spot(430.0, 1500.0) {
+                        let coat = self.rng.int(6) as u8;
+                        self.strangers.push(Stranger { pos: p, thaw: 0.0, state: StrState::Frozen, coat, walk_t: 0.0, face: 1.0, t: 0.0, target: p, gone: false });
+                    }
+                }
+            }
+        }
+        let ppos = self.player.pos;
+        let follow_speed = self.speed() * 1.08;
+        let mut lead = ppos;
+        let price = self.price();
+        let wr = warm_radius(self.hearth.level);
+        for i in 0..self.strangers.len() {
+            let s = &mut self.strangers[i];
+            s.t += dt;
+            match s.state {
+                StrState::Frozen => {
+                    if ppos.distance(s.pos) < 62.0 {
+                        let before = s.thaw;
+                        s.thaw = (s.thaw + dt / 1.5).min(1.0);
+                        if (before * 6.0) as i32 != (s.thaw * 6.0) as i32 {
+                            self.sounds.push(Snd::Pop(s.thaw));
+                        }
+                    } else {
+                        s.thaw = (s.thaw - dt * 0.25).max(0.0);
+                    }
+                    if s.thaw >= 1.0 {
+                        s.state = StrState::Following;
+                        let p = s.pos;
+                        self.sounds.push(Snd::Rescue);
+                        self.fx.push(Fx::Puff(p + vec2(0.0, -25.0), Color::new(0.75, 0.92, 1.0, 1.0), 22));
+                        self.fx.push(Fx::Text(p + vec2(0.0, -70.0), "Rescued!".into(), Color::new(0.6, 0.95, 1.0, 1.0)));
+                        self.fx.push(Fx::Vibrate(80));
+                    }
+                }
+                StrState::Following => {
+                    let d = lead - s.pos;
+                    let len = d.length();
+                    let gap = 30.0;
+                    if len > gap {
+                        let sp = follow_speed * ((len - gap) / 40.0).clamp(0.2, 1.4);
+                        let step = (sp * dt).min(len - gap);
+                        s.pos += d / len * step;
+                        s.walk_t += dt * 9.0;
+                        if d.x.abs() > 2.0 {
+                            s.face = d.x.signum();
+                        }
+                    }
+                    lead = s.pos;
+                    if s.pos.distance(HEARTH) < wr {
+                        s.state = StrState::Home;
+                        s.t = 0.0;
+                        let reward = price * 12;
+                        self.coin_pile += reward;
+                        self.stats.coins_earned += reward;
+                        self.stats.rescued += 1;
+                        let p = s.pos;
+                        self.fx.push(Fx::Text(p + vec2(0.0, -70.0), format!("Safe! +{reward}"), Color::new(1.0, 0.85, 0.2, 1.0)));
+                        self.fx.push(Fx::Ring(p, Color::new(1.0, 0.8, 0.4, 1.0)));
+                        self.sounds.push(Snd::Level);
+                        if self.residents + self.incoming_residents < self.tent_cap {
+                            self.incoming_residents += 1;
+                            let ti = (self.residents + self.incoming_residents - 1) as usize / 3;
+                            s.target = tent_pos(ti) + vec2(0.0, 20.0);
+                        } else {
+                            s.target = QUEUE0 + vec2(500.0, 200.0);
+                            s.face = 1.0;
+                        }
+                    }
+                }
+                StrState::Home => {
+                    let d = s.target - s.pos;
+                    let len = d.length();
+                    if len > 4.0 {
+                        s.pos += d / len * (110.0 * dt).min(len);
+                        s.walk_t += dt * 8.0;
+                        if d.x.abs() > 2.0 {
+                            s.face = d.x.signum();
+                        }
+                    } else {
+                        s.gone = true;
+                        if s.target.x < 700.0 {
+                            self.incoming_residents = self.incoming_residents.saturating_sub(1);
+                            self.residents += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.strangers.retain(|s| !s.gone);
+    }
+
+    fn update_crates(&mut self, dt: f32) {
+        if self.hearth.level >= 2 {
+            self.crate_t -= dt;
+            if self.crate_t <= 0.0 {
+                self.crate_t = self.rng.range(80.0, 140.0);
+                if self.crates.len() < 2 {
+                    if let Some(p) = self.random_wild_spot(260.0, 1400.0) {
+                        self.crates.push(Crate { pos: p, z: 520.0, landed: false, t: 0.0, opened: false, open_t: 0.0 });
+                        self.fx.push(Fx::Text(self.player.pos + vec2(0.0, -90.0), "Supply drop incoming!".into(), Color::new(1.0, 0.75, 0.35, 1.0)));
+                    }
+                }
+            }
+        }
+        let ppos = self.player.pos;
+        let price = self.price();
+        for i in 0..self.crates.len() {
+            let c = &mut self.crates[i];
+            c.t += dt;
+            if !c.landed {
+                c.z -= 75.0 * dt;
+                if c.z <= 0.0 {
+                    c.z = 0.0;
+                    c.landed = true;
+                    let p = c.pos;
+                    self.fx.push(Fx::Puff(p, Color::new(1.0, 1.0, 1.0, 1.0), 16));
+                    self.sounds.push(Snd::Hit);
+                }
+            } else if !c.opened {
+                if ppos.distance(c.pos) < 48.0 {
+                    c.opened = true;
+                    let p = c.pos;
+                    let reward = price * 25;
+                    self.coins += reward;
+                    self.stats.coins_earned += reward;
+                    self.stats.crates += 1;
+                    self.sounds.push(Snd::Crate);
+                    self.fx.push(Fx::CoinBurst(p, 20));
+                    self.fx.push(Fx::Toast("SUPPLY CRATE!".into(), format!("+{reward} coins and supplies")));
+                    self.fx.push(Fx::Ring(p, Color::new(1.0, 0.85, 0.3, 1.0)));
+                    self.fx.push(Fx::Vibrate(120));
+                    // supplies spill out
+                    for k in 0..10 {
+                        let it = if k % 2 == 0 { Item::Log } else { Item::Cooked };
+                        let d = self.rng.dir();
+                        let sp = self.rng.range(60.0, 140.0);
+                        self.pickups.push(Pickup { pos: p, z: 20.0, vz: self.rng.range(160.0, 260.0), vel: d * sp, item: it, delay: 0.5, age: 0.0 });
+                    }
+                }
+            } else {
+                c.open_t += dt;
+            }
+        }
+        self.crates.retain(|c| !(c.opened && c.open_t > 1.0) && !(c.landed && !c.opened && c.t > CRATE_LIFETIME));
+    }
+
+    fn quest_stat(&self, k: QKind) -> u64 {
+        match k {
+            QKind::Serve => self.stats.served,
+            QKind::Hunt => self.stats.kills,
+            QKind::Fuel => self.stats.logs,
+            QKind::Rescue => self.stats.rescued,
+            QKind::Crate => self.stats.crates,
+            QKind::Earn => self.stats.coins_earned,
+        }
+    }
+
+    fn new_quest(&mut self) -> Quest {
+        let lv = self.hearth.level as u64;
+        let price = self.price();
+        let used: Vec<QKind> = self.quests.iter().map(|q| q.kind).collect();
+        let mut pool: Vec<QKind> = vec![QKind::Serve, QKind::Hunt, QKind::Fuel, QKind::Earn];
+        if lv >= 2 {
+            pool.push(QKind::Rescue);
+            pool.push(QKind::Crate);
+        }
+        pool.retain(|k| !used.contains(k));
+        let kind = pool[self.rng.int(pool.len() as u32) as usize];
+        let (target, reward) = match kind {
+            QKind::Serve => {
+                let t = 8 + 4 * lv;
+                (t, t * price)
+            }
+            QKind::Hunt => {
+                let t = 5 + 3 * lv;
+                (t, t * price)
+            }
+            QKind::Fuel => {
+                let t = 40 + 60 * lv;
+                (t, t * price / 6)
+            }
+            QKind::Rescue => {
+                let t = 1 + lv / 4;
+                (t, t * price * 30)
+            }
+            QKind::Crate => (1, price * 30),
+            QKind::Earn => {
+                let t = (price * 40 * lv).max(100) / 10 * 10;
+                (t, t / 6)
+            }
+        };
+        let base = self.quest_stat(kind);
+        Quest { kind, target, base, reward, done_t: 0.0 }
+    }
+
+    pub fn quest_progress(&self, q: &Quest) -> u64 {
+        self.quest_stat(q.kind).saturating_sub(q.base).min(q.target)
+    }
+
+    fn update_quests(&mut self, dt: f32) {
+        if !self.tut.bought {
+            return;
+        }
+        while self.quests.len() < 3 {
+            let q = self.new_quest();
+            self.quests.push(q);
+        }
+        for i in 0..self.quests.len() {
+            if self.quests[i].done_t > 0.0 {
+                self.quests[i].done_t += dt;
+                if self.quests[i].done_t > 2.2 {
+                    let q = self.new_quest_replacing(i);
+                    self.quests[i] = q;
+                }
+                continue;
+            }
+            if self.quest_progress(&self.quests[i]) >= self.quests[i].target {
+                self.quests[i].done_t = 0.001;
+                let reward = self.quests[i].reward;
+                self.coins += reward;
+                self.stats.quests += 1;
+                let p = self.player.pos;
+                self.sounds.push(Snd::Quest);
+                self.fx.push(Fx::CoinBurst(p, 14));
+                self.fx.push(Fx::Text(p + vec2(0.0, -95.0), format!("Quest complete! +{reward}"), Color::new(0.55, 1.0, 0.55, 1.0)));
+                self.fx.push(Fx::Vibrate(100));
+            }
+        }
+    }
+
+    fn new_quest_replacing(&mut self, i: usize) -> Quest {
+        let old = self.quests.remove(i);
+        let q = self.new_quest();
+        self.quests.insert(i, Quest { kind: old.kind, target: 0, base: 0, reward: 0, done_t: 0.0 });
+        q
     }
 
     pub fn obstacles(&self) -> Vec<(Vec2, f32)> {
@@ -1929,6 +2295,11 @@ impl Game {
         if self.cold {
             return Some(("The hearth is out! Bring logs!".into(), HEARTH));
         }
+        let following = self.strangers.iter().filter(|s| s.state == StrState::Following).count();
+        if following > 0 {
+            let who = if following == 1 { "the survivor".to_string() } else { format!("{following} survivors") };
+            return Some((format!("Lead {who} to the fire"), HEARTH));
+        }
         if fuel_frac < 0.2 && self.tut.bought {
             return Some(("Hearth is running low - feed it logs".into(), HEARTH));
         }
@@ -2005,9 +2376,22 @@ impl Game {
         s.push_str(&format!("residents {}\n", self.residents));
         s.push_str(&format!("time {}\n", self.time));
         s.push_str(&format!(
-            "stats {} {} {} {} {} {}\n",
-            self.stats.served, self.stats.logs, self.stats.meat, self.stats.kills, self.stats.coins_earned, self.stats.boss_kills
+            "stats {} {} {} {} {} {} {} {} {}\n",
+            self.stats.served,
+            self.stats.logs,
+            self.stats.meat,
+            self.stats.kills,
+            self.stats.coins_earned,
+            self.stats.boss_kills,
+            self.stats.rescued,
+            self.stats.crates,
+            self.stats.quests
         ));
+        for q in &self.quests {
+            if q.done_t == 0.0 {
+                s.push_str(&format!("quest {} {} {} {}\n", q.kind.idx(), q.target, q.base, q.reward));
+            }
+        }
         let stack: String = self.player.stack.iter().map(|i| i.code()).collect();
         s.push_str(&format!("stack {stack}\n"));
         for (i, g) in self.grills.iter().enumerate() {
@@ -2065,6 +2449,13 @@ impl Game {
                     g.stats.kills = num(4) as u64;
                     g.stats.coins_earned = num(5) as u64;
                     g.stats.boss_kills = num(6) as u64;
+                    g.stats.rescued = num(7) as u64;
+                    g.stats.crates = num(8) as u64;
+                    g.stats.quests = num(9) as u64;
+                }
+                Some("quest") => {
+                    let kind = QKind::ALL[(num(1) as usize).min(5)];
+                    g.quests.push(Quest { kind, target: (num(2) as u64).max(1), base: num(3) as u64, reward: num(4) as u64, done_t: 0.0 });
                 }
                 Some("stack") => {
                     if let Some(s) = p.get(1) {
@@ -2412,6 +2803,74 @@ mod tests {
         }
         assert!(trips >= 3, "lumberjack should make several trips (made {trips})");
         assert!(max_dropped >= cap, "each trip should unload the full stack (dropped {max_dropped}, cap {cap})");
+    }
+
+    #[test]
+    fn rescue_thaw_follow_and_reward() {
+        let mut g = Game::new(11);
+        g.tut.bought = true;
+        let spot = g.player.pos + vec2(0.0, -300.0);
+        g.strangers.push(Stranger { pos: spot, thaw: 0.0, state: StrState::Frozen, coat: 0, walk_t: 0.0, face: 1.0, t: 0.0, target: spot, gone: false });
+        g.player.pos = spot + vec2(20.0, 0.0);
+        for _ in 0..60 {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert_eq!(g.strangers[0].state, StrState::Following, "standing next to them thaws them");
+        let pile = g.coin_pile;
+        // walk back to the hearth; they should follow and be rewarded
+        for _ in 0..(30 * 6) {
+            let dir = (HEARTH + vec2(0.0, 90.0) - g.player.pos).normalize_or_zero();
+            g.update(&Input { dir }, 1.0 / 30.0);
+        }
+        assert_eq!(g.stats.rescued, 1);
+        assert!(g.coin_pile > pile);
+    }
+
+    #[test]
+    fn supply_crate_lands_and_opens() {
+        let mut g = Game::new(12);
+        let p = g.player.pos + vec2(150.0, 0.0);
+        g.crates.push(Crate { pos: p, z: 100.0, landed: false, t: 0.0, opened: false, open_t: 0.0 });
+        for _ in 0..60 {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert!(g.crates[0].landed);
+        let coins = g.coins;
+        g.player.pos = p;
+        g.update(&Input::default(), 1.0 / 30.0);
+        assert!(g.coins > coins);
+        assert_eq!(g.stats.crates, 1);
+    }
+
+    #[test]
+    fn quests_complete_and_refresh() {
+        let mut g = Game::new(13);
+        g.tut.bought = true;
+        g.update(&Input::default(), 1.0 / 30.0);
+        assert_eq!(g.quests.len(), 3);
+        let kinds: Vec<QKind> = g.quests.iter().map(|q| q.kind).collect();
+        assert!(kinds[0] != kinds[1] && kinds[1] != kinds[2] && kinds[0] != kinds[2]);
+        // fake progress on the first quest
+        let q = &g.quests[0];
+        let (kind, target) = (q.kind, q.target);
+        match kind {
+            QKind::Serve => g.stats.served += target,
+            QKind::Hunt => g.stats.kills += target,
+            QKind::Fuel => g.stats.logs += target,
+            QKind::Rescue => g.stats.rescued += target,
+            QKind::Crate => g.stats.crates += target,
+            QKind::Earn => g.stats.coins_earned += target,
+        }
+        let coins = g.coins;
+        g.update(&Input::default(), 1.0 / 30.0);
+        assert!(g.coins > coins, "reward paid");
+        for _ in 0..(30 * 3) {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert_eq!(g.stats.quests, 1);
+        assert!(g.quests.iter().all(|q| q.done_t == 0.0 && q.target > 0), "completed quest replaced");
+        let back = Game::load(&g.to_save(), 13).unwrap();
+        assert_eq!(back.quests.len(), 3);
     }
 
     #[test]

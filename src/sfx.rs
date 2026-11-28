@@ -336,7 +336,10 @@ pub struct Sfx {
     kill: Sound,
     thaw: Sound,
     roar: Sound,
-    last: [f64; 16],
+    rescue: Sound,
+    crate_snd: Sound,
+    quest: Sound,
+    last: [f64; 20],
     pub muted: bool,
 }
 
@@ -410,6 +413,27 @@ impl Sfx {
             tone(&mut thaw, i as f32 * 0.12, 1.6, *f * 2.0, *f * 2.0, 0.04, 1, 2.0);
         }
 
+        // rescue: warm rising major arpeggio with a soft bell tail
+        let mut rescue = buf(1.2);
+        for (i, f) in [523.25, 659.25, 783.99, 1046.5, 1318.5].iter().enumerate() {
+            tone(&mut rescue, i as f32 * 0.06, 0.7, *f, *f, 0.16, 0, 3.0);
+        }
+        tone(&mut rescue, 0.0, 0.9, 261.6, 261.6, 0.12, 1, 2.5);
+        // crate: wooden thud + coin sparkle
+        let mut crate_snd = buf(0.8);
+        tone(&mut crate_snd, 0.0, 0.18, 140.0, 70.0, 0.6, 1, 5.0);
+        noise(&mut crate_snd, 0.0, 0.08, 0.35, 0.3, 5.0, 61);
+        for (i, f) in [1568.0, 2093.0, 2637.0, 3136.0].iter().enumerate() {
+            tone(&mut crate_snd, 0.12 + i as f32 * 0.05, 0.3, *f, *f, 0.12, 0, 5.0);
+        }
+        // quest: short brassy fanfare
+        let mut quest = buf(0.9);
+        for (i, f) in [392.0, 523.25, 659.25].iter().enumerate() {
+            tone(&mut quest, i as f32 * 0.09, 0.22, *f, *f, 0.18, 2, 4.0);
+        }
+        for f in [523.25, 659.25, 783.99] {
+            tone(&mut quest, 0.3, 0.55, f, f, 0.12, 1, 2.5);
+        }
         let mut roar = buf(0.9);
         noise(&mut roar, 0.0, 0.9, 0.5, 0.06, 2.5, 41);
         tone(&mut roar, 0.0, 0.85, 95.0, 60.0, 0.45, 2, 2.0);
@@ -453,7 +477,10 @@ impl Sfx {
             kill: snd(kill).await,
             thaw: snd(thaw).await,
             roar: snd(roar).await,
-            last: [0.0; 16],
+            rescue: snd(rescue).await,
+            crate_snd: snd(crate_snd).await,
+            quest: snd(quest).await,
+            last: [0.0; 20],
             muted: false,
         }
     }
@@ -493,6 +520,9 @@ impl Sfx {
             Snd::Kill => (11, 0.06, 0.6),
             Snd::Thaw => (12, 1.0, 0.8),
             Snd::Roar => (13, 0.6, 0.7),
+            Snd::Rescue => (14, 0.3, 0.7),
+            Snd::Crate => (15, 0.3, 0.7),
+            Snd::Quest => (16, 0.3, 0.65),
         };
         if now - self.last[slot] < gap {
             return;
@@ -513,6 +543,9 @@ impl Sfx {
             Snd::Kill => &self.kill,
             Snd::Thaw => &self.thaw,
             Snd::Roar => &self.roar,
+            Snd::Rescue => &self.rescue,
+            Snd::Crate => &self.crate_snd,
+            Snd::Quest => &self.quest,
         };
         play_sound(sound, PlaySoundParams { looped: false, volume: vol });
     }

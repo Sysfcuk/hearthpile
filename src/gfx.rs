@@ -261,6 +261,38 @@ pub fn sprite_ring_frame(w: f32, h: f32, e: f32, col: Color) {
     }
 }
 
+/// Run `f` with additive blending (for light ribbons etc.).
+pub fn additive(f: impl FnOnce()) {
+    with_mats(|m| gl_use_material(&m.additive));
+    f();
+    gl_use_default_material();
+}
+
+/// A soft horizontal band through `pts` (centre, half-height): transparent at
+/// the edges, `col` in the middle. Used for the aurora.
+pub fn band(pts: &[(Vec2, f32)], col: Color, col2: Color) {
+    if pts.len() < 2 {
+        return;
+    }
+    let w = white();
+    let clear = Color::new(col.r, col.g, col.b, 0.0);
+    let clear2 = Color::new(col2.r, col2.g, col2.b, 0.0);
+    let mut v = Vec::with_capacity(pts.len() * 3);
+    let mut idx = Vec::with_capacity(pts.len() * 12);
+    for (i, (c, h)) in pts.iter().enumerate() {
+        let k = i as f32 / (pts.len() - 1) as f32;
+        let mid = Color::new(col.r + (col2.r - col.r) * k, col.g + (col2.g - col.g) * k, col.b + (col2.b - col.b) * k, col.a + (col2.a - col.a) * k);
+        v.push(vx(*c - vec2(0.0, *h * 1.8), w, if k < 0.5 { clear } else { clear2 }));
+        v.push(vx(*c, w, mid));
+        v.push(vx(*c + vec2(0.0, *h * 0.5), w, if k < 0.5 { clear } else { clear2 }));
+        if i + 1 < pts.len() {
+            let b = (i * 3) as u16;
+            idx.extend_from_slice(&[b, b + 3, b + 4, b, b + 4, b + 1, b + 1, b + 4, b + 5, b + 1, b + 5, b + 2]);
+        }
+    }
+    emit(&v, &idx);
+}
+
 // ───────────── flat geometry ─────────────
 
 pub fn tri(a: Vec2, b: Vec2, c: Vec2, col: Color) {

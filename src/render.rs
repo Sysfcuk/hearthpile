@@ -124,6 +124,39 @@ pub struct Renderer {
     pub fade: f32,
     /// Opening camera shot on the freezing queue (seconds left).
     intro: f32,
+    decor: Vec<(Vec2, Decor, u8)>,
+    trail_t: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Decor {
+    Lantern,
+    Barrel,
+    Snowman,
+    Banner(Color),
+}
+
+/// Frozen lakes: (centre, rx, ry).
+const LAKES: [(f32, f32, f32, f32); 4] = [(-330.0, 930.0, 230.0, 110.0), (360.0, 1080.0, 160.0, 80.0), (320.0, -1180.0, 190.0, 90.0), (-1250.0, 260.0, 150.0, 75.0)];
+
+fn camp_decor() -> Vec<(Vec2, Decor, u8)> {
+    vec![
+        (vec2(-140.0, -110.0), Decor::Lantern, 1),
+        (vec2(140.0, -110.0), Decor::Lantern, 1),
+        (vec2(-160.0, 110.0), Decor::Lantern, 2),
+        (vec2(165.0, 105.0), Decor::Lantern, 2),
+        (vec2(175.0, -28.0), Decor::Barrel, 1),
+        (vec2(196.0, -40.0), Decor::Barrel, 2),
+        (vec2(-318.0, -30.0), Decor::Barrel, 3),
+        (vec2(380.0, -170.0), Decor::Snowman, 2),
+        (vec2(-120.0, -300.0), Decor::Snowman, 4),
+        (vec2(-210.0, -170.0), Decor::Banner(Color::new(0.85, 0.22, 0.20, 1.0)), 5),
+        (vec2(210.0, -170.0), Decor::Banner(Color::new(0.22, 0.45, 0.85, 1.0)), 5),
+        (vec2(0.0, -330.0), Decor::Lantern, 6),
+        (vec2(-330.0, 200.0), Decor::Lantern, 6),
+        (vec2(430.0, 120.0), Decor::Lantern, 7),
+        (vec2(-60.0, 300.0), Decor::Banner(Color::new(0.95, 0.75, 0.2, 1.0)), 8),
+    ]
 }
 
 fn snow_texture() -> Texture2D {
@@ -258,6 +291,8 @@ impl Renderer {
             player_screen: Vec2::ZERO,
             fade: 1.0,
             intro: 0.0,
+            decor: camp_decor(),
+            trail_t: 0.0,
         }
     }
 
@@ -386,6 +421,10 @@ impl Renderer {
                     }
                 }
                 Fx::Vibrate(ms) => crate::platform::vibrate(ms),
+                Fx::CoinBurst(p, n) => {
+                    let sp = self.w2s(p) - vec2(0.0, 30.0 * self.zoom);
+                    self.coin_burst(sp, n as usize);
+                }
             }
         }
     }
@@ -427,6 +466,31 @@ impl Renderer {
         // day / night from game time (5 minute cycle)
         let phase = (g.time / 300.0 + 0.1).fract();
         self.night = smooth(0.52, 0.66, phase) * (1.0 - smooth(0.88, 0.99, phase));
+        // the sun crosses from east to west during the day; shadows swing and lengthen
+        let sun = ((phase + 0.05).fract() / 0.62).clamp(0.0, 1.0);
+        let sun_x = 1.0 - 2.0 * sun;
+        art::set_sun(-sun_x * 0.55, sun_x.abs() * 0.55, 1.0 - self.night * 0.55);
+        // rocket boots leave sparks
+        if g.boots_lv >= 3 && g.player.vel.length() > 60.0 {
+            self.trail_t += dt;
+            while self.trail_t > 0.03 {
+                self.trail_t -= 0.03;
+                let back = -g.player.vel.normalize_or_zero();
+                let p = Particle {
+                    pos: g.player.pos + back * 6.0 + vec2(self.rng.range(-5.0, 5.0), 0.0),
+                    z: 2.0,
+                    vel: back * self.rng.range(20.0, 60.0),
+                    vz: self.rng.range(10.0, 40.0),
+                    life: 0.0,
+                    max: 0.4,
+                    color: if self.rng.f() < 0.5 { Color::new(0.5, 0.8, 1.0, 1.0) } else { art::GOLD_LIGHT },
+                    size: self.rng.range(1.0, 2.0),
+                    grav: 60.0,
+                    kind: PKind::Spark,
+                };
+                self.spawn(p);
+            }
+        }
 
         // stack pop & coin counter
         if n > self.last_stack {
@@ -663,7 +727,7 @@ impl Renderer {
 
     fn ambient(&self, g: &Game) -> Color {
         let day = Color::new(1.02, 1.03, 1.05, 1.0);
-        let night = Color::new(0.44, 0.52, 0.80, 1.0);
+        let night = Color::new(0.34, 0.41, 0.72, 1.0);
         let mut a = art::mix(day, night, self.night);
         // golden hour at the edges of night
         let phase = (g.time / 300.0 + 0.1).fract();
@@ -718,9 +782,9 @@ impl Renderer {
         let t = self.t;
         if g.hearth.fuel > 0.0 {
             let fl = 0.88 + 0.08 * (t * 9.0).sin() + 0.04 * (t * 23.0).sin();
-            let r = (warm_radius(g.hearth.level) * 2.1 + 60.0) * s;
-            gfx::light(self.w2s(HEARTH + vec2(0.0, -20.0)), r * fl, Color::new(1.0, 0.55, 0.22, (0.08 + 0.42 * k) * fl));
-            gfx::light(self.w2s(HEARTH + vec2(0.0, -20.0)), r * 0.4, Color::new(1.0, 0.75, 0.45, 0.04 + 0.30 * k));
+            let r = (warm_radius(g.hearth.level) * 1.25 + 80.0).min(380.0) * s;
+            gfx::light(self.w2s(HEARTH + vec2(0.0, -20.0)), r * fl, Color::new(1.0, 0.55, 0.22, (0.05 + 0.22 * k) * fl));
+            gfx::light(self.w2s(HEARTH + vec2(0.0, -20.0)), r * 0.4, Color::new(1.0, 0.75, 0.45, 0.03 + 0.20 * k));
         }
         gfx::light(self.w2s(g.player.pos + vec2(0.0, -20.0)), 170.0 * s, Color::new(1.0, 0.86, 0.65, 0.32 * k));
         for w in &g.workers {
@@ -746,6 +810,20 @@ impl Renderer {
             gfx::light(self.w2s(COIN_PILE), 70.0 * s, Color::new(1.0, 0.85, 0.3, 0.3 * k));
         }
         gfx::light(self.w2s(COUNTER + vec2(-50.0, -60.0)), 90.0 * s, Color::new(1.0, 0.8, 0.5, 0.25 * k));
+        for (p, kind, lv) in &self.decor {
+            if *kind == Decor::Lantern && g.hearth.level >= *lv {
+                gfx::light(self.w2s(*p + vec2(10.0, -44.0)), 105.0 * s, Color::new(1.0, 0.70, 0.36, 0.20 * k));
+            }
+        }
+        for st in &g.strangers {
+            let c = if st.state == StrState::Frozen { Color::new(0.5, 0.85, 1.0, 0.35 * k) } else { Color::new(1.0, 0.85, 0.6, 0.18 * k) };
+            gfx::light(self.w2s(st.pos + vec2(0.0, -20.0)), 110.0 * s, c);
+        }
+        for c in &g.crates {
+            if c.landed && !c.opened {
+                gfx::light(self.w2s(c.pos), 150.0 * s, Color::new(1.0, 0.55, 0.2, 0.45 * k));
+            }
+        }
         for i in 0..PADS.len() {
             if g.pad_ready(i) {
                 gfx::light(self.w2s(PADS[i].pos), 80.0 * s, Color::new(1.0, 0.85, 0.4, 0.25 * k));
@@ -833,6 +911,32 @@ impl Renderer {
                 art::decal(sp, s, *k, *seed);
             }
         }
+        // frozen lakes
+        for (x, y, rx, ry) in LAKES {
+            let sp = self.w2s(vec2(x, y));
+            if self.on_screen(sp, rx * s + 40.0) {
+                art::ice_lake(sp, s, rx, ry, t);
+            }
+        }
+        // frozen strangers glow on the snow, crates get a landing marker
+        for st in &g.strangers {
+            if st.state == StrState::Frozen {
+                let sp = self.w2s(st.pos);
+                if self.on_screen(sp, 120.0 * s) {
+                    let pulse = (t * 2.5 + st.pos.x).sin() * 0.5 + 0.5;
+                    gfx::soft(sp, 70.0 * s, 32.0 * s, Color::new(0.55, 0.85, 1.0, 0.30 + 0.2 * pulse));
+                    gfx::ell_ring(sp, (40.0 + pulse * 18.0) * s, (20.0 + pulse * 9.0) * s, 2.5 * s, Color::new(0.6, 0.9, 1.0, 0.7 * (1.0 - pulse)));
+                }
+            }
+        }
+        for c in &g.crates {
+            if !c.landed {
+                let sp = self.w2s(c.pos);
+                let k = 1.0 - c.z / 520.0;
+                gfx::ell_ring(sp, 30.0 * s, 15.0 * s, 2.0 * s, Color::new(1.0, 0.6, 0.2, 0.5 + 0.4 * (t * 6.0).sin().abs()));
+                gfx::soft(sp, (10.0 + 18.0 * k) * s, (4.0 + 7.0 * k) * s, Color::new(0.25, 0.34, 0.58, 0.15 + 0.3 * k));
+            }
+        }
         // camp: trodden snow under the camp & queue path
         let hs = self.w2s(HEARTH);
         gfx::soft(hs + vec2(0.0, 10.0 * s), 330.0 * s, 170.0 * s, Color::new(0.80, 0.84, 0.92, 0.35));
@@ -902,6 +1006,9 @@ impl Renderer {
             Hut(Icon, Vec2, Color),
             Tent(usize),
             Pickup(usize),
+            Decor(usize),
+            Stranger(usize),
+            Crate(usize),
         }
         let mut list: Vec<(f32, D)> = Vec::with_capacity(400);
         let vis = |r: &Renderer, p: Vec2, m: f32| r.on_screen(r.w2s(p), m * s);
@@ -952,6 +1059,21 @@ impl Renderer {
                 list.push((p.pos.y, D::Pickup(i)));
             }
         }
+        for (i, (p, _, lv)) in self.decor.iter().enumerate() {
+            if g.hearth.level >= *lv && vis(self, *p, 120.0) {
+                list.push((p.y, D::Decor(i)));
+            }
+        }
+        for (i, st) in g.strangers.iter().enumerate() {
+            if vis(self, st.pos, 90.0) {
+                list.push((st.pos.y, D::Stranger(i)));
+            }
+        }
+        for (i, c) in g.crates.iter().enumerate() {
+            if vis(self, c.pos, 400.0) {
+                list.push((c.pos.y, D::Crate(i)));
+            }
+        }
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let player_inbound = g.inbound_player();
@@ -999,6 +1121,8 @@ impl Renderer {
                         happy: if sv.state == SState::Happy { 1.0 } else { 0.0 },
                         hurt: 0.0,
                         t: t + i as f32,
+                        boots: 0,
+                        axe: 0,
                     };
                     art::person(sp, s, &look, &pose);
                 }
@@ -1023,6 +1147,8 @@ impl Renderer {
                         happy: 0.0,
                         hurt: 0.0,
                         t: t + i as f32 * 3.0,
+                        boots: 1,
+                        axe: 0,
                     };
                     art::person(sp, s, &look, &pose);
                 }
@@ -1047,6 +1173,8 @@ impl Renderer {
                         happy: 0.0,
                         hurt: p.hurt,
                         t,
+                        boots: g.boots_lv as u8,
+                        axe: g.axe_lv as u8,
                     };
                     art::person(sp, s, &art::PLAYER_LOOK, &pose);
                     let n = p.stack.len();
@@ -1097,6 +1225,56 @@ impl Renderer {
                     let sp = self.w2s(tent_pos(i));
                     let cols = [Color::new(0.85, 0.45, 0.30, 1.0), Color::new(0.35, 0.55, 0.75, 1.0), Color::new(0.80, 0.70, 0.35, 1.0), Color::new(0.55, 0.65, 0.40, 1.0)];
                     art::tent(sp, s, cols[i % 4], (i as u32) * 3 < g.residents, t);
+                }
+                D::Decor(i) => {
+                    let (p, kind, _) = self.decor[i];
+                    let sp = self.w2s(p);
+                    match kind {
+                        Decor::Lantern => art::lantern_post(sp, s, t),
+                        Decor::Barrel => art::barrel(sp, s),
+                        Decor::Snowman => art::snowman(sp, s, t + p.x),
+                        Decor::Banner(c) => art::banner(sp, s, c, t + p.x * 0.01),
+                    }
+                }
+                D::Stranger(i) => {
+                    let st = &g.strangers[i];
+                    let sp = self.w2s(st.pos);
+                    let look = art::survivor_look(st.coat);
+                    let frozen = st.state == StrState::Frozen;
+                    let pose = Pose {
+                        walk_t: st.walk_t,
+                        moving: !frozen,
+                        face: st.face,
+                        frozen: if frozen { 1.0 - st.thaw * 0.7 } else { 0.0 },
+                        shiver: if frozen { st.thaw } else { 0.25 },
+                        carrying: false,
+                        swing: 0.0,
+                        swing_dir: Vec2::X,
+                        tool: Tool::None,
+                        happy: if st.state == StrState::Home && st.t < 0.8 { 1.0 } else { 0.0 },
+                        hurt: 0.0,
+                        t: t + i as f32 * 1.7,
+                        boots: 0,
+                        axe: 0,
+                    };
+                    art::person(sp, s, &look, &pose);
+                }
+                D::Crate(i) => {
+                    let c = &g.crates[i];
+                    let sp = self.w2s(c.pos);
+                    let lifted = sp - vec2(0.0, c.z * s);
+                    if c.landed && !c.opened {
+                        art::beacon(sp, s, t, Color::new(1.0, 0.55, 0.2, 1.0));
+                    }
+                    if !c.landed {
+                        art::parachute(lifted - vec2(0.0, 30.0 * s), s, t);
+                    } else {
+                        art::shadow(sp, s, 20.0, 6.0);
+                    }
+                    let blink = c.landed && !c.opened && c.t > CRATE_LIFETIME - 20.0 && (t * 8.0).sin() > 0.0;
+                    if !blink {
+                        art::supply_crate(lifted, s, if c.opened { c.open_t } else { 0.0 });
+                    }
                 }
                 D::Pickup(i) => {
                     let p = &g.pickups[i];
@@ -1262,7 +1440,79 @@ impl Renderer {
                 art::snowflake(bp, 9.0 * s, Color::new(0.7, 0.9, 1.0, 1.0));
             }
         }
+        // thaw progress rings & help bubbles on frozen strangers
+        for st in &g.strangers {
+            let sp = self.w2s(st.pos);
+            if !self.on_screen(sp, 40.0) {
+                continue;
+            }
+            match st.state {
+                StrState::Frozen => {
+                    let bp = sp + vec2(0.0, -76.0 * s);
+                    if st.thaw > 0.0 {
+                        gfx::arc(bp, 15.0 * s, 4.0 * s, -90.0, 360.0, Color::new(0.1, 0.15, 0.3, 0.6));
+                        gfx::arc(bp, 15.0 * s, 4.0 * s, -90.0, 360.0 * st.thaw, Color::new(1.0, 0.75, 0.3, 1.0));
+                        art::flame_icon(bp + vec2(0.0, 2.0 * s), 7.0 * s, t, true);
+                    } else {
+                        let bob = (t * 3.0 + st.pos.x).sin() * 3.0 * s;
+                        let w = self.text_width("HELP!", 13.0 * ts) + 16.0 * ts;
+                        gfx::rrect(bp.x - w / 2.0, bp.y - 12.0 * ts + bob, w, 24.0 * ts, 12.0 * ts, WHITE, Color::new(0.85, 0.92, 1.0, 1.0));
+                        gfx::tri(bp + vec2(-5.0 * ts, 11.0 * ts + bob), bp + vec2(5.0 * ts, 11.0 * ts + bob), bp + vec2(0.0, 18.0 * ts + bob), WHITE);
+                        self.text("HELP!", bp.x, bp.y + bob, 13.0 * ts, Color::new(0.25, 0.45, 0.85, 1.0), 0.5, false);
+                    }
+                }
+                StrState::Following => {
+                    let bp = sp + vec2(0.0, -66.0 * s);
+                    gfx::glow(bp, 10.0 * s, Color::new(1.0, 0.5, 0.5, 0.4));
+                    gfx::ball(bp + vec2(-2.5, 0.0) * s, 3.4 * s, 3.4 * s, Color::new(1.0, 0.35, 0.4, 1.0));
+                    gfx::ball(bp + vec2(2.5, 0.0) * s, 3.4 * s, 3.4 * s, Color::new(1.0, 0.35, 0.4, 1.0));
+                    gfx::tri(bp + vec2(-5.6, 0.8) * s, bp + vec2(5.6, 0.8) * s, bp + vec2(0.0, 7.0) * s, Color::new(1.0, 0.35, 0.4, 1.0));
+                }
+                StrState::Home => {}
+            }
+        }
         gfx::flush_glows();
+
+        // markers at the screen edge for things worth walking to
+        let mut marks: Vec<(Vec2, bool)> = Vec::new();
+        for st in &g.strangers {
+            if st.state == StrState::Frozen {
+                marks.push((st.pos, true));
+            }
+        }
+        for c in &g.crates {
+            if !c.opened {
+                marks.push((c.pos, false));
+            }
+        }
+        for (wp, is_person) in marks {
+            let sp = self.w2s(wp) - vec2(0.0, 30.0 * s);
+            let m = 30.0 * self.u;
+            if sp.x > m && sp.x < self.sw - m && sp.y > 110.0 * self.u && sp.y < self.sh - m {
+                continue;
+            }
+            let c = vec2(self.sw / 2.0, self.sh * 0.56);
+            let d = (sp - c).normalize_or_zero();
+            let hx = self.sw / 2.0 - m;
+            let hy = self.sh * 0.40 - m;
+            let k = (hx / d.x.abs().max(0.001)).min(hy / d.y.abs().max(0.001));
+            let p = c + d * k;
+            let r = 15.0 * self.u;
+            let col = if is_person { Color::new(0.45, 0.80, 1.0, 1.0) } else { Color::new(1.0, 0.62, 0.22, 1.0) };
+            let pulse = 1.0 + (t * 5.0).sin() * 0.08;
+            gfx::soft(p + vec2(0.0, 3.0 * self.u), r * 1.4, r * 1.3, Color::new(0.0, 0.05, 0.15, 0.35));
+            gfx::ball(p, r * pulse, r * pulse, Color::new(0.12, 0.18, 0.36, 0.95));
+            gfx::ring(p, r * pulse, r * pulse, col);
+            let perp = vec2(-d.y, d.x);
+            gfx::tri(p + d * r * 1.55, p + d * r * 0.95 + perp * r * 0.45, p + d * r * 0.95 - perp * r * 0.45, col);
+            if is_person {
+                art::snowflake(p, r * 0.55, col);
+            } else {
+                art::supply_crate(p + vec2(0.0, r * 0.45), r / 32.0 * 1.25, 0.0);
+            }
+            let dist = (wp.distance(g.player.pos) / 10.0).round() as u32;
+            self.text(&format!("{dist}m"), p.x, p.y + r + 9.0 * self.u, 11.0 * self.u, WHITE, 0.5, true);
+        }
 
         // zone labels on fog
         for z in 1..ZONES.len() {
@@ -1356,6 +1606,31 @@ impl Renderer {
     }
 
     pub fn draw_weather(&self, g: &Game) {
+        // aurora: slow ribbons of green and violet light across the night
+        if self.night > 0.1 && g.blizzard.active <= 0.0 {
+            let a = self.night * 0.32;
+            let t = self.t;
+            let (sw, sh) = (self.sw, self.sh);
+            gfx::additive(|| {
+                for k in 0..3 {
+                    let fk = k as f32;
+                    let base = sh * (0.10 + fk * 0.08);
+                    let mut pts = Vec::with_capacity(26);
+                    for i in 0..=24 {
+                        let x = -40.0 + (sw + 80.0) * i as f32 / 24.0;
+                        let y = base + ((x / sw) * 5.0 + t * (0.15 + fk * 0.05) + fk * 2.0).sin() * sh * 0.04 + ((x / sw) * 13.0 - t * 0.3).sin() * sh * 0.012;
+                        let h = sh * (0.025 + 0.018 * ((x / sw) * 7.0 + t * 0.4 + fk).sin().abs());
+                        pts.push((vec2(x, y), h));
+                    }
+                    let (c1, c2) = if k == 1 {
+                        (Color::new(0.55, 0.35, 1.0, a * 0.55), Color::new(0.25, 1.0, 0.6, a * 0.7))
+                    } else {
+                        (Color::new(0.25, 1.0, 0.55, a * 0.8), Color::new(0.2, 0.7, 1.0, a * 0.6))
+                    };
+                    gfx::band(&pts, c1, c2);
+                }
+            });
+        }
         let bl = g.blizzard.active > 0.0;
         let n = if bl { self.flakes.len() } else { 90 };
         for f in self.flakes.iter().take(n) {
@@ -1409,6 +1684,48 @@ impl Renderer {
             let w = self.text_width(&label, 12.0 * u) + 18.0 * u;
             gfx::rrect(pad + 6.0 * u, top + 42.0 * u, w, 20.0 * u, 10.0 * u, Color::new(0.55, 0.78, 1.0, 0.95), Color::new(0.25, 0.45, 0.85, 0.95));
             self.text(&label, pad + 6.0 * u + w / 2.0, top + 52.0 * u, 12.0 * u, WHITE, 0.5, true);
+        }
+        // quests
+        if !g.quests.is_empty() {
+            let mut y = top + if g.camp > 0 { 100.0 } else { 98.0 } * u;
+            let w = 156.0 * u;
+            for q in &g.quests {
+                if q.target == 0 {
+                    continue;
+                }
+                let done = q.done_t > 0.0;
+                let prog = g.quest_progress(q) as f32 / q.target as f32;
+                let slide = if done { (q.done_t - 1.6).max(0.0) * 3.0 } else { 0.0 };
+                let x = pad - slide * w;
+                let (c0, c1) = if done { (Color::new(0.25, 0.65, 0.30, 0.92), Color::new(0.12, 0.40, 0.18, 0.92)) } else { (Color::new(0.14, 0.20, 0.40, 0.82), Color::new(0.06, 0.09, 0.22, 0.82)) };
+                gfx::rrect(x, y, w, 30.0 * u, 9.0 * u, c0, c1);
+                let ic = vec2(x + 14.0 * u, y + 13.0 * u);
+                let icon_col = match q.kind {
+                    QKind::Serve => Color::new(0.95, 0.55, 0.25, 1.0),
+                    QKind::Hunt => Color::new(0.85, 0.3, 0.3, 1.0),
+                    QKind::Fuel => Color::new(1.0, 0.6, 0.15, 1.0),
+                    QKind::Rescue => Color::new(0.45, 0.8, 1.0, 1.0),
+                    QKind::Crate => Color::new(0.85, 0.6, 0.3, 1.0),
+                    QKind::Earn => art::GOLD,
+                };
+                gfx::ball(ic, 8.0 * u, 8.0 * u, icon_col);
+                match q.kind {
+                    QKind::Serve => art::item(Item::Cooked, ic, u * 0.55, -0.4),
+                    QKind::Hunt => art::item(Item::Raw, ic, u * 0.55, -0.4),
+                    QKind::Fuel => art::flame_icon(ic + vec2(0.0, 1.0 * u), 5.5 * u, t, true),
+                    QKind::Rescue => art::snowflake(ic, 5.5 * u, WHITE),
+                    QKind::Crate => art::supply_crate(ic + vec2(0.0, 5.0 * u), u * 0.32, 0.0),
+                    QKind::Earn => art::coin_icon(ic, 5.5 * u),
+                }
+                let label = if done { format!("+{} coins!", fmt_num(q.reward)) } else { q.text() };
+                self.text(&label, x + 27.0 * u, y + 10.5 * u, 10.5 * u, WHITE, 0.0, false);
+                if !done {
+                    bar(x + 27.0 * u, y + 19.5 * u, w - 68.0 * u, 5.5 * u, prog, Color::new(0.45, 0.85, 0.45, 1.0));
+                    self.text(&format!("{}/{}", g.quest_progress(q), q.target), x + w - 7.0 * u, y + 22.0 * u, 9.0 * u, Color::new(0.8, 0.88, 1.0, 1.0), 1.0, false);
+                }
+                y += 34.0 * u;
+            }
+            gfx::flush_glows();
         }
         // flying UI coins
         for c in &self.ui_coins {

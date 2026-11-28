@@ -98,8 +98,17 @@ pub fn tri3(o: Vec2, s: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32), ca: Co
 pub fn line(o: Vec2, s: f32, x1: f32, y1: f32, x2: f32, y2: f32, th: f32, c: Color) {
     gfx::stroke(at(o, s, x1, y1), at(o, s, x2, y2), th * s, c);
 }
+thread_local! {
+    /// (x offset per unit radius, horizontal stretch, alpha) from the sun's position.
+    static SUN: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.15, 0.1, 1.0)) };
+}
+pub fn set_sun(dx: f32, stretch: f32, alpha: f32) {
+    SUN.with(|c| c.set((dx, stretch, alpha)));
+}
 pub fn shadow(o: Vec2, s: f32, rx: f32, ry: f32) {
-    gfx::soft(o, rx * s * 1.25, ry * s * 1.4, SHADOW);
+    let (dx, st, a) = SUN.with(|c| c.get());
+    let w = rx * s * 1.25 * (1.0 + st);
+    gfx::soft(o + vec2(dx * rx * s, 0.0), w, ry * s * 1.4, alpha(SHADOW, a));
 }
 
 // ───────────── items ─────────────
@@ -232,6 +241,9 @@ pub struct Pose {
     pub happy: f32,
     pub hurt: f32,
     pub t: f32,
+    /// Boots / axe upgrade level (0-3), shown on the character.
+    pub boots: u8,
+    pub axe: u8,
 }
 
 pub fn person(o: Vec2, s: f32, look: &Look, p: &Pose) {
@@ -245,10 +257,23 @@ pub fn person(o: Vec2, s: f32, look: &Look, p: &Pose) {
     let f = p.face;
     let coat = if p.hurt > 0.0 { mix(look.coat, WHITE, p.hurt * 1.5) } else { look.coat };
     let coat_dark = darken(coat, 0.68);
-    // boots
+    // boots (look changes with upgrades)
     let l1 = step * 3.0;
-    ball(o, s, -5.0 + l1, -2.6 - l1.max(0.0) * 0.6, 4.6, 3.2, rgb(0.20, 0.17, 0.18));
-    ball(o, s, 5.0 - l1, -2.6 - (-l1).max(0.0) * 0.6, 4.6, 3.2, rgb(0.20, 0.17, 0.18));
+    let (boot, cuff) = match p.boots {
+        1 => (rgb(0.48, 0.30, 0.16), Some(rgb(0.96, 0.94, 0.88))),
+        2 => (rgb(0.92, 0.94, 0.98), Some(rgb(0.45, 0.65, 0.95))),
+        3 => (rgb(0.22, 0.42, 0.95), Some(rgb(1.0, 0.82, 0.25))),
+        _ => (rgb(0.20, 0.17, 0.18), None),
+    };
+    for (bx, lift) in [(-5.0 + l1, l1.max(0.0)), (5.0 - l1, (-l1).max(0.0))] {
+        ball(o, s, bx, -2.6 - lift * 0.6, 4.6, 3.2, boot);
+        if let Some(c) = cuff {
+            ball(o, s, bx, -5.2 - lift * 0.6, 4.2, 1.6, c);
+        }
+        if p.boots == 3 && p.moving {
+            gfx::glow(at(o, s, bx, -1.0), 7.0 * s, Color::new(0.4, 0.7, 1.0, 0.5));
+        }
+    }
     let o2 = vec2(o.x, o.y + bob * s);
     let sy = s * sq;
     let sx = s / sq.sqrt();
@@ -324,8 +349,19 @@ pub fn person(o: Vec2, s: f32, look: &Look, p: &Pose) {
                 let perp = vec2(-a.sin(), a.cos());
                 let h0 = tip - perp * 5.0;
                 let h1 = tip + perp * 2.0;
-                line(o2, s, h0.x, h0.y, h1.x, h1.y, 6.0, rgb(0.62, 0.66, 0.74));
+                let head = match p.axe {
+                    1 => rgb(0.55, 0.72, 0.95),
+                    2 => GOLD,
+                    3 => rgb(1.0, 0.42, 0.10),
+                    _ => rgb(0.62, 0.66, 0.74),
+                };
+                line(o2, s, h0.x, h0.y, h1.x, h1.y, 6.0 + p.axe as f32 * 0.6, head);
                 line(o2, s, h0.x, h0.y, h0.x + 0.6, h0.y + 0.6, 4.0, rgb(0.97, 0.98, 1.0));
+                if p.axe == 3 {
+                    gfx::glow(at(o2, s, tip.x, tip.y), 14.0 * s, Color::new(1.0, 0.5, 0.1, 0.6));
+                } else if p.axe == 2 {
+                    gfx::glint(at(o2, s, h0.x, h0.y), 6.0 * s, Color::new(1.0, 0.95, 0.6, 0.8));
+                }
             }
             Tool::Pick => {
                 let perp = vec2(-a.sin(), a.cos());
@@ -884,4 +920,131 @@ pub fn snowflake(c: Vec2, r: f32, col: Color) {
         gfx::stroke(c - d, c + d, r * 0.2, col);
     }
     gfx::disc(c, r * 0.22, r * 0.22, col);
+}
+
+
+// ───────────── props, events ─────────────
+
+/// Wooden supply crate with iron bands. `pop` (0..1) scales it up as it bursts open.
+pub fn supply_crate(o: Vec2, s: f32, pop: f32) {
+    let k = 1.0 + pop * 0.4;
+    let a = (1.0 - pop).max(0.0);
+    let sk = s * k;
+    rectv(o, sk, -16.0, -26.0, 32.0, 26.0, alpha(rgb(0.78, 0.52, 0.28), a), alpha(rgb(0.52, 0.32, 0.16), a));
+    rectv(o, sk, -17.0, -31.0, 34.0, 6.0, alpha(rgb(0.90, 0.66, 0.40), a), alpha(rgb(0.70, 0.46, 0.24), a));
+    for x in [-16.0, 13.0] {
+        rect(o, sk, x, -31.0, 3.0, 31.0, alpha(rgb(0.30, 0.30, 0.36), a));
+    }
+    rect(o, sk, -16.0, -15.0, 32.0, 3.0, alpha(rgb(0.30, 0.30, 0.36), a));
+    gfx::ball(at(o, sk, 0.0, -14.0), 4.0 * sk, 4.0 * sk, alpha(GOLD, a));
+    ball(o, sk, -6.0, -32.0, 11.0, 2.4, alpha(SNOW, a));
+}
+
+/// Striped parachute canopy above `top` with ropes down to it.
+pub fn parachute(top: Vec2, s: f32, t: f32) {
+    let sway = (t * 1.6).sin() * 4.0;
+    let c = top + vec2(sway * s, -46.0 * s);
+    let r = 34.0 * s;
+    for side in [-1.0f32, 1.0] {
+        gfx::line(top + vec2(side * 12.0 * s, 0.0), c + vec2(side * r * 0.95, 0.0), 1.0 * s, rgb(0.85, 0.85, 0.85));
+    }
+    gfx::line(top, c + vec2(0.0, 0.0), 1.0 * s, rgb(0.85, 0.85, 0.85));
+    let n = 8;
+    for i in 0..n {
+        let a0 = std::f32::consts::PI + i as f32 / n as f32 * std::f32::consts::PI;
+        let a1 = std::f32::consts::PI + (i + 1) as f32 / n as f32 * std::f32::consts::PI;
+        let col = if i % 2 == 0 { rgb(0.95, 0.30, 0.25) } else { rgb(0.98, 0.95, 0.92) };
+        let p0 = c + vec2(a0.cos() * r, a0.sin() * r * 0.75);
+        let p1 = c + vec2(a1.cos() * r, a1.sin() * r * 0.75);
+        gfx::tri3(c + vec2(0.0, 4.0 * s), p0, p1, darken(col, 0.8), col, col);
+    }
+}
+
+/// Vertical light beam marking something worth walking to.
+pub fn beacon(o: Vec2, s: f32, t: f32, col: Color) {
+    let pulse = 0.7 + 0.3 * (t * 4.0).sin();
+    let h = 220.0 * s;
+    let w = 12.0 * s;
+    gfx::quad4(
+        [o + vec2(-w, -h), o + vec2(w, -h), o + vec2(w * 0.6, 0.0), o + vec2(-w * 0.6, 0.0)],
+        [alpha(col, 0.0), alpha(col, 0.0), alpha(col, 0.35 * pulse), alpha(col, 0.35 * pulse)],
+    );
+    gfx::glow_ell(o, 40.0 * s, 16.0 * s, alpha(col, 0.5 * pulse));
+}
+
+pub fn lantern_post(o: Vec2, s: f32, t: f32) {
+    shadow(o, s, 8.0, 3.0);
+    recth(o, s, -2.2, -58.0, 4.4, 58.0, BARK_DARK, BARK_LIGHT);
+    rect(o, s, -2.2, -58.0, 14.0, 3.0, BARK_DARK);
+    line(o, s, 10.0, -55.0, 10.0, -50.0, 0.8, INK);
+    let flick = 0.85 + 0.15 * (t * 9.0 + o.x).sin();
+    gfx::rrect(o.x + 5.5 * s, o.y - 50.0 * s, 9.0 * s, 12.0 * s, 2.0 * s, rgb(1.0, 0.9 * flick, 0.55), rgb(1.0, 0.6, 0.25));
+    rect(o, s, 5.0, -51.0, 10.0, 2.0, rgb(0.25, 0.25, 0.3));
+    rect(o, s, 5.0, -38.5, 10.0, 1.8, rgb(0.25, 0.25, 0.3));
+    gfx::glow(at(o, s, 10.0, -44.0), 22.0 * s, Color::new(1.0, 0.7, 0.3, 0.45 * flick));
+    ball(o, s, 1.0, -59.0, 6.0, 1.8, SNOW);
+}
+
+pub fn barrel(o: Vec2, s: f32) {
+    shadow(o, s, 11.0, 4.0);
+    recth(o, s, -9.0, -22.0, 18.0, 22.0, rgb(0.42, 0.26, 0.14), rgb(0.70, 0.48, 0.28));
+    for y in [-19.0, -5.0] {
+        rect(o, s, -9.5, y, 19.0, 2.2, rgb(0.30, 0.30, 0.36));
+    }
+    ell(o, s, 0.0, -22.0, 9.0, 3.0, rgb(0.55, 0.36, 0.20));
+    ball(o, s, -1.0, -23.0, 8.0, 2.8, SNOW);
+}
+
+pub fn snowman(o: Vec2, s: f32, t: f32) {
+    shadow(o, s, 16.0, 5.0);
+    ball(o, s, 0.0, -11.0, 14.0, 12.0, SNOW);
+    ball(o, s, 0.0, -30.0, 10.0, 9.0, SNOW);
+    ball(o, s, 0.0, -45.0, 7.5, 7.0, SNOW);
+    circ(o, s, -2.5, -47.0, 1.0, INK);
+    circ(o, s, 2.5, -47.0, 1.0, INK);
+    tri(o, s, (0.0, -45.5), (0.0, -43.5), (7.0, -44.0), rgb(1.0, 0.55, 0.15));
+    for y in [-34.0, -28.0, -22.0] {
+        circ(o, s, 0.0, y, 1.1, INK);
+    }
+    let wave = (t * 2.0).sin() * 4.0;
+    line(o, s, 8.0, -31.0, 18.0, -38.0 + wave, 1.4, BARK);
+    line(o, s, -8.0, -31.0, -17.0, -36.0, 1.4, BARK);
+    rectv(o, s, -6.0, -58.0, 12.0, 9.0, rgb(0.2, 0.2, 0.25), rgb(0.1, 0.1, 0.12));
+    rect(o, s, -8.5, -50.0, 17.0, 2.0, rgb(0.15, 0.15, 0.18));
+    ball(o, s, 0.0, -38.5, 8.0, 2.5, rgb(0.85, 0.25, 0.25));
+}
+
+pub fn banner(o: Vec2, s: f32, col: Color, t: f32) {
+    shadow(o, s, 8.0, 3.0);
+    recth(o, s, -1.8, -90.0, 3.6, 90.0, rgb(0.35, 0.35, 0.40), rgb(0.60, 0.60, 0.66));
+    ball(o, s, 0.0, -91.0, 3.0, 3.0, GOLD);
+    // waving cloth as a strip of quads
+    let n = 8;
+    for i in 0..n {
+        let x0 = i as f32 * 4.0;
+        let x1 = x0 + 4.0;
+        let w0 = (t * 4.0 - x0 * 0.25).sin() * (x0 * 0.12);
+        let w1 = (t * 4.0 - x1 * 0.25).sin() * (x1 * 0.12);
+        let c = if (t * 4.0 - x0 * 0.25).cos() > 0.0 { col } else { darken(col, 0.8) };
+        gfx::quad4([at(o, s, 2.0 + x0, -86.0 + w0), at(o, s, 2.0 + x1, -86.0 + w1), at(o, s, 2.0 + x1, -64.0 + w1), at(o, s, 2.0 + x0, -64.0 + w0)], [c; 4]);
+    }
+    gfx::ball(at(o, s, 12.0, -75.0 + (t * 4.0 - 10.0 * 0.25).sin() * 1.2), 3.5 * s, 3.5 * s, GOLD_LIGHT);
+}
+
+/// Frozen lake: glassy ice with reflections and cracks.
+pub fn ice_lake(o: Vec2, s: f32, rx: f32, ry: f32, t: f32) {
+    gfx::soft(o, rx * s * 1.15, ry * s * 1.2, Color::new(0.70, 0.82, 0.95, 0.6));
+    gfx::poly_g(o, 40, rx * s, ry * s, 0.0, rgb(0.62, 0.84, 0.96), rgb(0.42, 0.66, 0.88));
+    for k in 0..3 {
+        let fk = k as f32;
+        let x = -rx * 0.5 + fk * rx * 0.35;
+        let sweep = ((t * 0.15 + fk * 0.3).fract() - 0.5) * rx * 0.6;
+        gfx::quad4(
+            [at(o, s, x + sweep, -ry * 0.55), at(o, s, x + sweep + 8.0, -ry * 0.55), at(o, s, x + sweep - 18.0, ry * 0.5), at(o, s, x + sweep - 26.0, ry * 0.5)],
+            [Color::new(1.0, 1.0, 1.0, 0.18); 4],
+        );
+    }
+    line(o, s, -rx * 0.3, -ry * 0.1, rx * 0.05, ry * 0.2, 0.8, Color::new(1.0, 1.0, 1.0, 0.5));
+    line(o, s, rx * 0.05, ry * 0.2, rx * 0.25, ry * 0.05, 0.8, Color::new(1.0, 1.0, 1.0, 0.5));
+    gfx::ell_ring(o, rx * s, ry * s, 2.0 * s, Color::new(0.92, 0.97, 1.0, 0.8));
 }
