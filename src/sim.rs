@@ -705,7 +705,6 @@ pub struct Game {
     pub quests: Vec<Quest>,
 }
 
-pub const COUNTER_CAP: u32 = 150;
 
 impl Game {
     pub fn new(seed: u64) -> Game {
@@ -1572,7 +1571,7 @@ impl Game {
         // counter: cooked in
         if ppos.distance(COUNTER) < 80.0 {
             budget_used = true;
-            while self.player.xfer >= 1.0 && self.counter_meat < COUNTER_CAP {
+            while self.player.xfer >= 1.0 {
                 let Some((it, idx)) = Self::take_from_stack(&mut self.player.stack, |i| i == Item::Cooked) else { break };
                 self.player.xfer -= 1.0;
                 did = true;
@@ -2174,7 +2173,7 @@ impl Game {
                         // go to grill with most cooked
                         let best = self.grills.iter().enumerate().max_by_key(|(_, g)| g.cooked).map(|(i, g)| (i, g.cooked));
                         match best {
-                            Some((gi, c)) if c > 0 && self.counter_meat < COUNTER_CAP => {
+                            Some((gi, c)) if c > 0 => {
                                 let gp = self.grills[gi].pos;
                                 dest = Some(gp + vec2(55.0, 0.0));
                                 if wpos.distance(gp) < 75.0 {
@@ -2194,7 +2193,7 @@ impl Game {
                         dest = Some(COUNTER + vec2(-10.0, 55.0));
                         if wpos.distance(COUNTER) < 80.0 {
                             self.workers[wi].xfer += dt * 16.0;
-                            while self.workers[wi].xfer >= 1.0 && self.counter_meat < COUNTER_CAP {
+                            while self.workers[wi].xfer >= 1.0 {
                                 self.workers[wi].xfer -= 1.0;
                                 let Some(it) = self.workers[wi].stack.pop() else { break };
                                 let h = stack_top_h(self.workers[wi].stack.len());
@@ -2640,7 +2639,7 @@ impl Bot {
         match self.goal {
             Goal::None => true,
             Goal::Hearth => g.count(Item::Log) + g.count(Item::Coal) == 0,
-            Goal::Counter => g.count(Item::Cooked) == 0 || g.counter_meat >= COUNTER_CAP,
+            Goal::Counter => g.count(Item::Cooked) == 0,
             Goal::Coins => g.coin_pile == 0,
             Goal::Pad(i) => g.pad_done[i] || g.coins == 0,
             Goal::Grill(i) => g.count(Item::Raw) == 0 && (g.grills[i].cooked == 0 || full),
@@ -2660,7 +2659,7 @@ impl Bot {
         if logs > 0 && (fuel_frac < 0.4 || logs * 2 >= g.player.stack.len()) {
             return Goal::Hearth;
         }
-        if cooked > 0 && g.counter_meat < COUNTER_CAP {
+        if cooked > 0 {
             return Goal::Counter;
         }
         if g.coin_pile > 0 && (g.coin_pile >= 20 || g.player.stack.is_empty()) {
@@ -2871,6 +2870,22 @@ mod tests {
         assert!(g.quests.iter().all(|q| q.done_t == 0.0 && q.target > 0), "completed quest replaced");
         let back = Game::load(&g.to_save(), 13).unwrap();
         assert_eq!(back.quests.len(), 3);
+    }
+
+    #[test]
+    fn counter_has_no_maximum() {
+        let mut g = Game::new(21);
+        g.pack_lv = 5;
+        g.player.stack = vec![Item::Cooked; 600];
+        g.counter_meat = 400;
+        g.player.pos = COUNTER + vec2(0.0, 50.0);
+        g.survivors.clear();
+        g.spawn_t = 999.0;
+        for _ in 0..(30 * 4) {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert_eq!(g.counter_meat, 1000, "every cooked item lands on the table");
+        assert!(g.player.stack.is_empty());
     }
 
     #[test]

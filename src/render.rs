@@ -1204,7 +1204,10 @@ impl Renderer {
                     let sp = self.w2s(COUNTER);
                     art::counter(sp, s);
                     if g.counter_meat > 0 {
-                        art::item_pile(Some(Item::Cooked), sp + vec2(10.0, -34.0) * s, s, g.counter_meat, 3, 45);
+                        // the meat mountain grows wider and taller with no limit on what it holds
+                        let n = g.counter_meat;
+                        let cols = (3 + n / 60).min(6);
+                        art::item_pile(Some(Item::Cooked), sp + vec2(10.0, -34.0) * s, s, n, cols, 150);
                     }
                 }
                 D::Coins => {
@@ -1575,7 +1578,7 @@ impl Renderer {
                 self.text(&fmt_num(gr.cooked as u64), sp.x + 52.0 * s, sp.y + 20.0 * s, 13.0 * ts, WHITE, 0.5, true);
             }
         }
-        if g.counter_meat > 45 {
+        if g.counter_meat > 150 {
             let sp = self.w2s(COUNTER);
             self.text(&fmt_num(g.counter_meat as u64), sp.x + 10.0 * s, sp.y + 12.0 * s, 13.0 * ts, WHITE, 0.5, true);
         }
