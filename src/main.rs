@@ -1,13 +1,14 @@
 //! Hearthpile — stack it, burn it, survive.
 
 mod art;
+mod gfx;
 mod platform;
 mod render;
 mod sfx;
 mod sim;
 
 use macroquad::prelude::*;
-use render::{Renderer, pill};
+use render::{Renderer, button, pill};
 use sim::{Bot, Game, Input, PADS};
 
 const WORLD_SEED: u64 = 20261128;
@@ -97,18 +98,10 @@ fn save_text(g: &Game, muted: bool) -> String {
     s
 }
 
-fn button(r: &Renderer, rect: Rect, label: &str, col: Color, pressed: Option<Vec2>) -> bool {
-    let u = r.u;
-    draw_rectangle(rect.x, rect.y + 4.0 * u, rect.w, rect.h, Color::new(0.0, 0.0, 0.0, 0.3));
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, col);
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h * 0.45, Color::new(1.0, 1.0, 1.0, 0.15));
-    r.text(label, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, 18.0 * u, WHITE, 0.5, true);
-    pressed.is_some_and(|p| rect.contains(p))
-}
-
 #[macroquad::main(conf)]
 async fn main() {
     simulate_mouse_with_touch(false);
+    gfx::init();
     let font = load_ttf_font_from_bytes(include_bytes!("../assets/LilitaOne-Regular.ttf")).expect("font");
     let mut renderer = Renderer::new(font);
     // Web audio can only be decoded after a user gesture, so sounds load on the first tap.
@@ -162,30 +155,50 @@ async fn main() {
                 let fx = demo.drain_fx().into_iter().filter(|f| !matches!(f, sim::Fx::Toast(..) | sim::Fx::Vibrate(_))).collect();
                 renderer.consume(fx);
                 renderer.update(&demo, dt);
-                renderer.draw_world(&demo);
+                renderer.render(&demo);
                 renderer.draw_weather(&demo);
 
                 let (sw, sh, u) = (screen_width(), screen_height(), renderer.u);
-                draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.05, 0.08, 0.18, 0.45));
+                gfx::rect_v(0.0, 0.0, sw, sh, Color::new(0.04, 0.07, 0.18, 0.62), Color::new(0.04, 0.07, 0.18, 0.25));
                 let ty = sh * 0.24;
                 let bounce = (title_t * 2.0).sin() * 4.0 * u;
-                let big = (56.0 * u).min(sw / 6.5);
+                let big = (58.0 * u).min(sw / 6.2);
+                // logo plate
+                let lw = renderer.text_width("HEARTHPILE", big) + 60.0 * u;
+                gfx::glow(vec2(sw / 2.0, ty), lw * 0.7, Color::new(1.0, 0.55, 0.15, 0.35 + 0.08 * (title_t * 3.0).sin()));
+                gfx::flush_glows();
+                art::flame_icon(vec2(sw / 2.0, ty - big * 1.1 + bounce * 0.5), 30.0 * u, title_t, true);
+                gfx::flush_glows();
                 renderer.text("HEARTHPILE", sw / 2.0, ty + bounce, big, Color::new(1.0, 0.86, 0.35, 1.0), 0.5, true);
-                renderer.text("Stack it. Burn it. Survive.", sw / 2.0, ty + big * 0.85, 18.0 * u, WHITE, 0.5, true);
-                art::flame_icon(vec2(sw / 2.0, ty - big * 1.05), 26.0 * u, title_t, true);
+                // ribbon
+                let rw = renderer.text_width("Stack it. Burn it. Survive.", 18.0 * u) + 50.0 * u;
+                let ry = ty + big * 0.95;
+                gfx::rrect(sw / 2.0 - rw / 2.0, ry - 15.0 * u, rw, 30.0 * u, 15.0 * u, Color::new(0.85, 0.22, 0.18, 0.95), Color::new(0.55, 0.10, 0.10, 0.95));
+                renderer.text("Stack it. Burn it. Survive.", sw / 2.0, ry, 18.0 * u, WHITE, 0.5, true);
+                // embers drifting up the title screen
+                for i in 0..18 {
+                    let fi = i as f32;
+                    let x = ((fi * 0.618 + title_t * 0.01).fract()) * sw + (title_t * 0.8 + fi).sin() * 12.0 * u;
+                    let y = sh - ((title_t * (0.05 + (fi * 0.37).fract() * 0.05) + fi * 0.13).fract()) * sh * 1.1;
+                    let a = 0.5 + 0.5 * (title_t * 4.0 + fi).sin();
+                    gfx::disc(vec2(x, y), 1.8 * u, 1.8 * u, Color::new(1.0, 0.75, 0.3, a));
+                    gfx::glow(vec2(x, y), 7.0 * u, Color::new(1.0, 0.5, 0.15, 0.4 * a));
+                }
+                gfx::flush_glows();
 
-                let bw = (240.0 * u).min(sw - 40.0);
-                let bh = 56.0 * u;
+                let bw = (250.0 * u).min(sw - 40.0);
+                let bh = 60.0 * u;
                 let r = Rect::new(sw / 2.0 - bw / 2.0, sh * 0.70, bw, bh);
-                let pulse = 0.85 + 0.15 * (title_t * 4.0).sin();
                 let label = if has_save { "CONTINUE" } else { "TAP TO PLAY" };
-                let hit = button(&renderer, r, label, Color::new(0.95 * pulse, 0.45 * pulse, 0.15, 1.0), ptr.pressed);
-                renderer.text("Drag anywhere to move  -  walk into things to collect", sw / 2.0, sh * 0.70 + bh + 26.0 * u, 13.0 * u, Color::new(0.9, 0.93, 1.0, 1.0), 0.5, true);
+                let pulse = 1.0 + (title_t * 4.0).sin() * 0.03;
+                let rr = Rect::new(sw / 2.0 - bw * pulse / 2.0, r.y - bh * (pulse - 1.0) / 2.0, bw * pulse, bh * pulse);
+                let hit = button(&renderer, rr, label, Color::new(0.98, 0.50, 0.14, 1.0), ptr.pressed, ptr.down);
+                renderer.text("Drag anywhere to move  -  walk into things to collect", sw / 2.0, sh * 0.70 + bh + 30.0 * u, 13.0 * u, Color::new(0.9, 0.93, 1.0, 1.0), 0.5, true);
                 renderer.text("Rust + macroquad  -  all art & sound made in code", sw / 2.0, sh - 22.0 * u, 11.0 * u, Color::new(0.8, 0.85, 1.0, 0.8), 0.5, false);
                 let key = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space);
                 if hit || key || (ptr.pressed.is_some() && title_t > 0.5) {
                     screen = Screen::Play;
-                    renderer.cam = game.player.pos;
+                    renderer.reset_for(&game);
                     if let Some(s) = sfx.as_mut() {
                         s.play(sim::Snd::Unlock, now);
                     }
@@ -237,7 +250,9 @@ async fn main() {
                     game.coins += 20000;
                     game.hearth.level = (game.hearth.level + 1).min(sim::MAX_LEVEL);
                 }
-                if !menu {
+                if renderer.hitstop > 0.0 {
+                    renderer.hitstop -= dt;
+                } else if !menu {
                     let steps = if fast { 40 } else { 1 };
                     for _ in 0..steps {
                         let step_dt = if fast { 1.0 / 30.0 } else { dt };
@@ -252,7 +267,8 @@ async fn main() {
                 }
                 renderer.consume(game.drain_fx());
                 renderer.update(&game, dt);
-                renderer.draw_world(&game);
+                renderer.render(&game);
+                renderer.draw_overlay(&game);
                 renderer.draw_weather(&game);
                 renderer.draw_hud(&game, !menu);
                 if let Some((o, c)) = joy {
@@ -261,11 +277,14 @@ async fn main() {
 
                 // gear button
                 pill(gear.x, gear.y, gear.w, gear.h);
-                renderer.text("II", gear.x + gear.w / 2.0, gear.y + gear.h / 2.0, 18.0 * u, WHITE, 0.5, false);
+                gfx::rrect(gear.x + gear.w / 2.0 - 7.0 * u, gear.y + gear.h / 2.0 - 8.0 * u, 5.0 * u, 16.0 * u, 2.0 * u, WHITE, Color::new(0.8, 0.85, 0.95, 1.0));
+                gfx::rrect(gear.x + gear.w / 2.0 + 2.0 * u, gear.y + gear.h / 2.0 - 8.0 * u, 5.0 * u, 16.0 * u, 2.0 * u, WHITE, Color::new(0.8, 0.85, 0.95, 1.0));
 
                 if menu {
                     let (sw, sh) = (screen_width(), screen_height());
-                    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.03, 0.05, 0.12, 0.7));
+                    gfx::rect_v(0.0, 0.0, sw, sh, Color::new(0.03, 0.05, 0.14, 0.78), Color::new(0.03, 0.05, 0.14, 0.6));
+                    let panel_h = 470.0 * u;
+                    gfx::rrect(sw / 2.0 - (340.0 * u).min(sw - 12.0) / 2.0, sh * 0.18 - 40.0 * u, (340.0 * u).min(sw - 12.0), panel_h, 22.0 * u, Color::new(0.16, 0.23, 0.45, 0.95), Color::new(0.06, 0.09, 0.22, 0.95));
                     let pw = (320.0 * u).min(sw - 24.0);
                     let px = sw / 2.0 - pw / 2.0;
                     let mut y = sh * 0.18;
@@ -287,12 +306,12 @@ async fn main() {
                     y += 16.0 * u;
                     let bh = 50.0 * u;
                     let press = if ui_press { None } else { ptr.pressed };
-                    if button(&renderer, Rect::new(px, y, pw, bh), "RESUME", Color::new(0.2, 0.6, 0.35, 1.0), press) {
+                    if button(&renderer, Rect::new(px, y, pw, bh), "RESUME", Color::new(0.2, 0.62, 0.35, 1.0), press, ptr.down) {
                         menu = false;
                     }
                     y += bh + 14.0 * u;
                     let snd_label = if muted { "SOUND: OFF" } else { "SOUND: ON" };
-                    if button(&renderer, Rect::new(px, y, pw, bh), snd_label, Color::new(0.25, 0.4, 0.7, 1.0), press) {
+                    if button(&renderer, Rect::new(px, y, pw, bh), snd_label, Color::new(0.25, 0.42, 0.75, 1.0), press, ptr.down) {
                         muted = !muted;
                         if let Some(s) = sfx.as_mut() {
                             s.muted = muted;
@@ -302,13 +321,13 @@ async fn main() {
                     y += bh + 14.0 * u;
                     confirm_reset = (confirm_reset - dt).max(0.0);
                     let reset_label = if confirm_reset > 0.0 { "TAP AGAIN TO RESET" } else { "RESET PROGRESS" };
-                    if button(&renderer, Rect::new(px, y, pw, bh), reset_label, Color::new(0.65, 0.2, 0.2, 1.0), press) {
+                    if button(&renderer, Rect::new(px, y, pw, bh), reset_label, Color::new(0.70, 0.22, 0.2, 1.0), press, ptr.down) {
                         if confirm_reset > 0.0 {
                             game = Game::new(WORLD_SEED);
                             platform::save(&save_text(&game, muted));
                             confirm_reset = 0.0;
                             menu = false;
-                            renderer.cam = game.player.pos;
+                            renderer.reset_for(&game);
                         } else {
                             confirm_reset = 3.0;
                         }

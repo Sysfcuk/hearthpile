@@ -25,7 +25,13 @@ characters are all made for this project. See [DESIGN.md](DESIGN.md) for the res
 * `src/sim.rs`: deterministic game logic with no rendering, so it runs headless.
 * `src/art.rs`: **every sprite is drawn procedurally** from shapes. No image assets.
 * `src/sfx.rs`: **every sound is synthesised** into WAV buffers at start-up.
-* `src/render.rs`: camera, y-sorted world, particles, HUD.
+* `src/gfx.rs`: a batched renderer. One procedurally generated atlas (anti-aliased discs, lit
+  spheres, soft shadows, glows) and raw geometry keep a frame to a handful of draw calls. It
+  also holds the GLSL shaders.
+* `src/render.rs`: a deferred-style 2D pipeline. The scene is drawn to a super-sampled render
+  target and a low-res light map (ambient day/night cycle plus hearth, grills, windows and
+  lanterns). They are composited with a grading shader: highlight roll-off, saturation and
+  contrast, split toning, vignette and film grain. Then come the overlays and HUD.
 * `web/hearthpile.js`: a tiny miniquad plugin for `localStorage` saves and vibration.
 
 ### Balance is tested by a bot

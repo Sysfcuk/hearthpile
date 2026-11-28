@@ -1,7 +1,13 @@
-//! World + HUD rendering. Owns all purely cosmetic state (particles,
-//! footprints, snowfall, toasts, camera).
+//! World + HUD rendering.
+//!
+//! Frame pipeline:
+//!  1. scene pass  -> off-screen render target (super-sampled), all sprites
+//!  2. light pass  -> low-res light map: ambient (day/night) + additive lights
+//!  3. composite   -> screen, through the grading shader (gfx::FRAG_COMPOSITE)
+//!  4. overlays    -> unlit labels, bubbles, HUD, foreground snow
 
 use crate::art::{self, Look, Pose, Tool};
+use crate::gfx;
 use crate::sim::*;
 use macroquad::prelude::*;
 use std::collections::VecDeque;
@@ -16,6 +22,18 @@ pub fn fmt_num(n: u64) -> String {
     }
 }
 
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PKind {
+    Dot,
+    Smoke,
+    Spark,
+}
+
 struct Particle {
     pos: Vec2,
     z: f32,
@@ -26,6 +44,7 @@ struct Particle {
     color: Color,
     size: f32,
     grav: f32,
+    kind: PKind,
 }
 
 struct FloatText {
@@ -54,6 +73,13 @@ struct Ring {
     color: Color,
 }
 
+struct UiCoin {
+    from: Vec2,
+    t: f32,
+    delay: f32,
+    arc: f32,
+}
+
 pub struct Renderer {
     pub font: Font,
     decals: Vec<(Vec2, u8, f32)>,
@@ -61,14 +87,18 @@ pub struct Renderer {
     texts: Vec<FloatText>,
     toasts: VecDeque<Toast>,
     flakes: Vec<Flake>,
+    near: Vec<Flake>,
     rings: Vec<Ring>,
     footprints: VecDeque<(Vec2, f32, f32)>,
     last_step: Vec2,
     step_side: f32,
-    glow: Texture2D,
-    vignette: Texture2D,
+    snow_tex: Texture2D,
+    scene_rt: Option<RenderTarget>,
+    light_rt: Option<RenderTarget>,
+    rt_key: (u32, u32, u32, u32),
     pub cam: Vec2,
     pub zoom: f32,
+    punch: f32,
     shake: f32,
     shake_off: Vec2,
     sw: f32,
@@ -77,20 +107,75 @@ pub struct Renderer {
     pub t: f32,
     spark_acc: f32,
     smoke_acc: f32,
+    breath_t: f32,
     thaw_t: f32,
     rng: Rng,
+    coin_disp: f64,
+    coin_bump: f32,
+    ui_coins: Vec<UiCoin>,
+    last_coins: u64,
+    last_stack: usize,
+    stack_pop: f32,
+    stack_label: Option<(Vec2, String, Color)>,
+    flash: f32,
+    pub hitstop: f32,
+    night: f32,
+    player_screen: Vec2,
+    pub fade: f32,
 }
 
-fn radial_texture(size: u16, f: impl Fn(f32) -> Color) -> Texture2D {
-    let mut img = Image::gen_image_color(size, size, Color::new(0.0, 0.0, 0.0, 0.0));
-    let c = size as f32 / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            let d = vec2(x as f32 + 0.5 - c, y as f32 + 0.5 - c).length() / c;
-            img.set_pixel(x as u32, y as u32, f(d.min(1.0)));
+fn snow_texture() -> Texture2D {
+    const N: usize = 256;
+    let hash = |x: i32, y: i32, p: i32| -> f32 {
+        let x = x.rem_euclid(p);
+        let y = y.rem_euclid(p);
+        let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
+    };
+    let noise = |x: f32, y: f32, p: i32| -> f32 {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        let fx = x - xi as f32;
+        let fy = y - yi as f32;
+        let sx = fx * fx * (3.0 - 2.0 * fx);
+        let sy = fy * fy * (3.0 - 2.0 * fy);
+        let a = hash(xi, yi, p);
+        let b = hash(xi + 1, yi, p);
+        let c = hash(xi, yi + 1, p);
+        let d = hash(xi + 1, yi + 1, p);
+        a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
+    };
+    let mut px = vec![0u8; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            let u = x as f32 / N as f32;
+            let v = y as f32 / N as f32;
+            let mut n = 0.0;
+            let mut amp = 0.5;
+            let mut freq = 4;
+            for _ in 0..5 {
+                n += noise(u * freq as f32, v * freq as f32, freq) * amp;
+                amp *= 0.5;
+                freq *= 2;
+            }
+            // wind ripples (sastrugi)
+            let rip = ((u * 6.0 + v * 2.0) * std::f32::consts::TAU + n * 6.0).sin() * 0.5 + 0.5;
+            let k = smooth(0.30, 0.72, n) * 0.85 + rip * 0.15;
+            let grain = hash(x as i32 * 7, y as i32 * 13, 9999) * 0.025;
+            let shade = (0.82, 0.88, 0.97);
+            let lit = (0.97, 0.985, 1.0);
+            let r = shade.0 + (lit.0 - shade.0) * k + grain;
+            let g = shade.1 + (lit.1 - shade.1) * k + grain;
+            let b = shade.2 + (lit.2 - shade.2) * k + grain * 0.5;
+            let i = (y * N + x) * 4;
+            px[i] = (r.min(1.0) * 255.0) as u8;
+            px[i + 1] = (g.min(1.0) * 255.0) as u8;
+            px[i + 2] = (b.min(1.0) * 255.0) as u8;
+            px[i + 3] = 255;
         }
     }
-    let t = Texture2D::from_image(&img);
+    let t = Texture2D::from_rgba8(N as u16, N as u16, &px);
     t.set_filter(FilterMode::Linear);
     t
 }
@@ -100,19 +185,19 @@ impl Renderer {
         let mut rng = Rng(777);
         let mut decals = Vec::new();
         let (x0, y0, x1, y1) = WORLD;
-        for _ in 0..900 {
+        for _ in 0..1100 {
             let p = vec2(rng.range(x0, x1), rng.range(y0, y1));
             if p.length() < 120.0 {
                 continue;
             }
             let roll = rng.f();
-            let kind = if roll < 0.40 {
+            let kind = if roll < 0.32 {
                 0
-            } else if roll < 0.55 {
+            } else if roll < 0.45 {
                 1
-            } else if roll < 0.72 {
+            } else if roll < 0.60 {
                 2
-            } else if roll < 0.82 {
+            } else if roll < 0.70 {
                 3
             } else {
                 4
@@ -120,14 +205,13 @@ impl Renderer {
             decals.push((p, kind, rng.f()));
         }
         decals.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-        let glow = radial_texture(64, |d| Color::new(1.0, 1.0, 1.0, (1.0 - d).powf(2.0)));
-        let vignette = radial_texture(128, |d| {
-            let a = ((d - 0.55) / 0.45).clamp(0.0, 1.0);
-            Color::new(1.0, 1.0, 1.0, a * a)
-        });
         let mut flakes = Vec::new();
         for _ in 0..260 {
-            flakes.push(Flake { p: vec2(rng.f(), rng.f()), v: rng.range(0.5, 1.0), r: rng.range(1.0, 3.2), ph: rng.range(0.0, 6.3) });
+            flakes.push(Flake { p: vec2(rng.f(), rng.f()), v: rng.range(0.5, 1.0), r: rng.range(1.0, 3.0), ph: rng.range(0.0, 6.3) });
+        }
+        let mut near = Vec::new();
+        for _ in 0..14 {
+            near.push(Flake { p: vec2(rng.f(), rng.f()), v: rng.range(0.6, 1.0), r: rng.range(6.0, 12.0), ph: rng.range(0.0, 6.3) });
         }
         Renderer {
             font,
@@ -136,14 +220,18 @@ impl Renderer {
             texts: Vec::new(),
             toasts: VecDeque::new(),
             flakes,
+            near,
             rings: Vec::new(),
             footprints: VecDeque::new(),
             last_step: Vec2::ZERO,
             step_side: 1.0,
-            glow,
-            vignette,
+            snow_tex: snow_texture(),
+            scene_rt: None,
+            light_rt: None,
+            rt_key: (0, 0, 0, 0),
             cam: vec2(0.0, 60.0),
             zoom: 1.0,
+            punch: 0.0,
             shake: 0.0,
             shake_off: Vec2::ZERO,
             sw: 1.0,
@@ -152,9 +240,34 @@ impl Renderer {
             t: 0.0,
             spark_acc: 0.0,
             smoke_acc: 0.0,
+            breath_t: 0.0,
             thaw_t: 0.0,
             rng,
+            coin_disp: 0.0,
+            coin_bump: 0.0,
+            ui_coins: Vec::new(),
+            last_coins: 0,
+            last_stack: 0,
+            stack_pop: 0.0,
+            stack_label: None,
+            flash: 0.0,
+            hitstop: 0.0,
+            night: 0.0,
+            player_screen: Vec2::ZERO,
+            fade: 1.0,
         }
+    }
+
+    /// Snap the rolling counters etc. when switching games.
+    pub fn reset_for(&mut self, g: &Game) {
+        self.coin_disp = g.coins as f64;
+        self.last_coins = g.coins;
+        self.last_stack = g.player.stack.len();
+        self.cam = g.player.pos;
+        self.ui_coins.clear();
+        self.texts.clear();
+        self.toasts.clear();
+        self.fade = 1.0;
     }
 
     // ───────────── text ─────────────
@@ -167,9 +280,9 @@ impl Renderer {
         let x0 = x - dims.width * align;
         let y0 = y + size * 0.36;
         if outline {
-            let o = (size * 0.07).max(1.0);
-            let ink = Color::new(0.08, 0.10, 0.18, color.a * 0.9);
-            for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o), (-o, -o), (o, -o), (-o, o), (o, o), (0.0, o * 2.0)] {
+            let o = (size * 0.075).max(1.0);
+            let ink = Color::new(0.06, 0.08, 0.16, color.a * 0.92);
+            for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o), (-o, -o), (o, -o), (-o, o), (o, o), (0.0, o * 2.2), (o, o * 2.2), (-o, o * 2.2)] {
                 draw_text_ex(s, x0 + dx, y0 + dy, TextParams { font: Some(&self.font), font_size: fs, font_scale: scale, color: ink, ..Default::default() });
             }
         }
@@ -200,16 +313,18 @@ impl Renderer {
                 Fx::Puff(p, c, n) => {
                     for _ in 0..n {
                         let d = self.rng.dir();
+                        let soft = c.r > 0.85 && c.g > 0.85;
                         self.particles.push(Particle {
                             pos: p,
                             z: self.rng.range(5.0, 25.0),
-                            vel: d * self.rng.range(20.0, 90.0),
-                            vz: self.rng.range(30.0, 120.0),
+                            vel: d * self.rng.range(20.0, 100.0),
+                            vz: self.rng.range(30.0, 140.0),
                             life: 0.0,
-                            max: self.rng.range(0.35, 0.7),
+                            max: self.rng.range(0.35, 0.75),
                             color: c,
-                            size: self.rng.range(2.5, 6.0),
-                            grav: 200.0,
+                            size: self.rng.range(2.5, 6.0) * if soft { 1.6 } else { 1.0 },
+                            grav: 220.0,
+                            kind: if soft { PKind::Smoke } else { PKind::Dot },
                         });
                     }
                 }
@@ -222,12 +337,44 @@ impl Renderer {
                     if self.toasts.len() > 3 {
                         self.toasts.pop_front();
                     }
+                    if a.starts_with("UNLOCKED") || a.starts_with("HEARTH") || a.starts_with("THE THAW") || a.starts_with("FROSTJAW") {
+                        self.punch = self.punch.max(0.07);
+                    }
                     self.toasts.push_back(Toast { title: a, sub: b, t: 0.0 });
                 }
-                Fx::Shake(a) => self.shake = self.shake.max(a),
-                Fx::Ring(p, c) => self.rings.push(Ring { pos: p, t: 0.0, color: c }),
+                Fx::Shake(a) => {
+                    self.shake = self.shake.max(a);
+                    if a >= 0.5 {
+                        self.hitstop = self.hitstop.max(0.09);
+                    }
+                }
+                Fx::Ring(p, c) => {
+                    self.rings.push(Ring { pos: p, t: 0.0, color: c });
+                    self.flash = self.flash.max(0.35);
+                    for _ in 0..24 {
+                        let d = self.rng.dir();
+                        self.particles.push(Particle {
+                            pos: p,
+                            z: self.rng.range(10.0, 40.0),
+                            vel: d * self.rng.range(80.0, 220.0),
+                            vz: self.rng.range(100.0, 260.0),
+                            life: 0.0,
+                            max: self.rng.range(0.6, 1.2),
+                            color: if self.rng.f() < 0.5 { art::GOLD_LIGHT } else { c },
+                            size: self.rng.range(1.5, 3.5),
+                            grav: 300.0,
+                            kind: PKind::Spark,
+                        });
+                    }
+                }
                 Fx::Vibrate(ms) => crate::platform::vibrate(ms),
             }
+        }
+    }
+
+    fn spawn(&mut self, p: Particle) {
+        if self.particles.len() < 1100 {
+            self.particles.push(p);
         }
     }
 
@@ -236,18 +383,60 @@ impl Renderer {
         self.sw = screen_width();
         self.sh = screen_height();
         self.u = (self.sw.min(self.sh) / 400.0).clamp(0.8, 2.2);
+        self.fade = (self.fade - dt * 2.5).max(0.0);
         // camera
         let n = g.player.stack.len();
         let rows = stack_rows(n) as f32;
         let base = self.sw.min(self.sh * 0.75) / 440.0;
         let target_zoom = base / (1.0 + (1.0 + rows / 25.0).log2() * 0.22);
-        self.zoom += (target_zoom - self.zoom) * (1.0 - (-2.0 * dt).exp());
+        self.punch = (self.punch - dt * 0.25).max(0.0);
+        self.zoom += (target_zoom * (1.0 + self.punch) - self.zoom) * (1.0 - (-2.5 * dt).exp());
         let lift = (stack_top_h(n) * 0.35).min(160.0);
         let target = g.player.pos + vec2(0.0, -lift) + g.player.vel * 0.25;
         self.cam += (target - self.cam) * (1.0 - (-5.0 * dt).exp());
-        // shake
         self.shake = (self.shake - dt * 1.8).max(0.0);
         self.shake_off = if self.shake > 0.0 { self.rng.dir() * self.shake * 10.0 * self.u } else { Vec2::ZERO };
+        self.flash = (self.flash - dt * 1.5).max(0.0);
+        self.player_screen = self.w2s(g.player.pos) - vec2(0.0, 40.0 * self.zoom);
+
+        // day / night from game time (5 minute cycle)
+        let phase = (g.time / 300.0 + 0.1).fract();
+        self.night = smooth(0.52, 0.66, phase) * (1.0 - smooth(0.88, 0.99, phase));
+
+        // stack pop & coin counter
+        if n > self.last_stack {
+            self.stack_pop = 1.0;
+        }
+        self.last_stack = n;
+        self.stack_pop = (self.stack_pop - dt * 8.0).max(0.0);
+        if g.coins > self.last_coins && g.player.pos.distance(COIN_PILE) < 80.0 {
+            let k = ((g.coins - self.last_coins) as usize).clamp(1, 4);
+            for i in 0..k {
+                if self.ui_coins.len() < 40 {
+                    let jitter = vec2(self.rng.range(-20.0, 20.0), self.rng.range(-20.0, 10.0));
+                    self.ui_coins.push(UiCoin { from: self.player_screen + jitter, t: 0.0, delay: i as f32 * 0.04, arc: self.rng.range(-80.0, 80.0) });
+                }
+            }
+        }
+        self.last_coins = g.coins;
+        let target_coins = g.coins as f64;
+        self.coin_disp += (target_coins - self.coin_disp) * (1.0 - (-9.0 * dt as f64).exp());
+        if (target_coins - self.coin_disp).abs() < 0.5 {
+            self.coin_disp = target_coins;
+        }
+        self.coin_bump = (self.coin_bump - dt * 5.0).max(0.0);
+        for c in &mut self.ui_coins {
+            if c.delay > 0.0 {
+                c.delay -= dt;
+            } else {
+                c.t += dt / 0.55;
+            }
+        }
+        let before = self.ui_coins.len();
+        self.ui_coins.retain(|c| c.t < 1.0);
+        if self.ui_coins.len() < before {
+            self.coin_bump = 1.0;
+        }
 
         // footprints
         if g.player.vel.length() > 30.0 && g.player.pos.distance(self.last_step) > 16.0 {
@@ -258,56 +447,127 @@ impl Renderer {
             if self.footprints.len() > 90 {
                 self.footprints.pop_front();
             }
+            // kicked-up snow
+            let back = -g.player.vel.normalize_or_zero();
+            let p = Particle {
+                pos: g.player.pos,
+                z: 2.0,
+                vel: back * self.rng.range(20.0, 50.0) + self.rng.dir() * 10.0,
+                vz: self.rng.range(20.0, 50.0),
+                life: 0.0,
+                max: 0.45,
+                color: Color::new(1.0, 1.0, 1.0, 0.8),
+                size: self.rng.range(2.0, 3.5),
+                grav: 150.0,
+                kind: PKind::Smoke,
+            };
+            self.spawn(p);
         }
-        // hearth sparks & smoke
+        // hearth sparks
         if g.hearth.fuel > 0.0 {
-            self.spark_acc += dt * (10.0 + g.hearth.level as f32 * 2.0);
+            self.spark_acc += dt * (12.0 + g.hearth.level as f32 * 2.0);
             while self.spark_acc >= 1.0 {
                 self.spark_acc -= 1.0;
                 let c = if self.rng.f() < 0.5 { art::FIRE_MID } else { art::FIRE_IN };
-                self.particles.push(Particle {
+                let p = Particle {
                     pos: HEARTH + vec2(self.rng.range(-20.0, 20.0), self.rng.range(-6.0, 6.0)),
                     z: 30.0,
-                    vel: vec2(self.rng.range(-15.0, 15.0), 0.0),
-                    vz: self.rng.range(60.0, 140.0),
+                    vel: vec2(self.rng.range(-18.0, 18.0), 0.0),
+                    vz: self.rng.range(60.0, 150.0),
                     life: 0.0,
-                    max: self.rng.range(0.6, 1.3),
+                    max: self.rng.range(0.6, 1.4),
                     color: c,
-                    size: self.rng.range(1.2, 2.6),
+                    size: self.rng.range(1.0, 2.2),
                     grav: -10.0,
-                });
+                    kind: PKind::Spark,
+                };
+                self.spawn(p);
             }
         }
+        // smoke
         self.smoke_acc += dt * 3.0;
         while self.smoke_acc >= 1.0 {
             self.smoke_acc -= 1.0;
-            let mut sources: Vec<Vec2> = Vec::new();
+            let mut sources: Vec<(Vec2, f32)> = Vec::new();
             if g.hearth.fuel <= 0.0 {
-                sources.push(HEARTH);
+                sources.push((HEARTH, 20.0));
+            } else {
+                sources.push((HEARTH + vec2(0.0, -4.0), 80.0));
             }
             for gr in &g.grills {
                 if gr.raw > 0 {
-                    sources.push(gr.pos + vec2(26.0, -10.0));
+                    sources.push((gr.pos + vec2(26.0, -10.0), 58.0));
                 }
             }
             for (k, pos) in [(WKind::Lumber, LUMBER_HUT), (WKind::Hunter, HUNTER_LODGE), (WKind::Runner, RUNNER_SHACK), (WKind::Miner, MINER_HUT)] {
                 if g.workers.iter().any(|w| w.kind == k) {
-                    sources.push(pos + vec2(23.0, -6.0));
+                    sources.push((pos + vec2(23.0, -6.0), 82.0));
                 }
             }
-            for sp in sources {
-                let z = if sp == HEARTH { 20.0 } else { 70.0 };
-                self.particles.push(Particle {
+            for (sp, z) in sources {
+                let p = Particle {
                     pos: sp,
                     z,
-                    vel: vec2(self.rng.range(4.0, 14.0), 0.0),
-                    vz: self.rng.range(18.0, 30.0),
+                    vel: vec2(self.rng.range(4.0, 16.0), 0.0),
+                    vz: self.rng.range(18.0, 32.0),
                     life: 0.0,
-                    max: 2.4,
-                    color: Color::new(0.75, 0.78, 0.84, 0.55),
-                    size: self.rng.range(4.0, 7.0),
+                    max: 2.6,
+                    color: Color::new(0.80, 0.83, 0.90, 0.40),
+                    size: self.rng.range(5.0, 8.0),
                     grav: -4.0,
-                });
+                    kind: PKind::Smoke,
+                };
+                self.spawn(p);
+            }
+        }
+        // breath vapour
+        self.breath_t += dt;
+        if self.breath_t > 1.4 {
+            self.breath_t = 0.0;
+            let mut heads: Vec<(Vec2, f32)> = vec![(g.player.pos, g.player.face)];
+            for sv in g.survivors.iter().take(6) {
+                if sv.warmth > 0.0 {
+                    heads.push((sv.pos, sv.face));
+                }
+            }
+            for (pos, face) in heads {
+                let p = Particle {
+                    pos: pos + vec2(face * 8.0, 1.0),
+                    z: 30.0,
+                    vel: vec2(face * 22.0, 0.0),
+                    vz: 6.0,
+                    life: 0.0,
+                    max: 1.1,
+                    color: Color::new(1.0, 1.0, 1.0, 0.55),
+                    size: 2.5,
+                    grav: -2.0,
+                    kind: PKind::Smoke,
+                };
+                self.spawn(p);
+            }
+        }
+        // snow falls off trees when they are hit
+        let mut falls: Vec<Vec2> = Vec::new();
+        for n in &g.nodes {
+            if n.shake > 0.93 && n.kind != NodeKind::CoalRock {
+                falls.push(n.pos);
+            }
+        }
+        for pos in falls {
+            for _ in 0..5 {
+                let p = Particle {
+                    pos: pos + vec2(self.rng.range(-18.0, 18.0), 0.0),
+                    z: self.rng.range(40.0, 80.0),
+                    vel: vec2(self.rng.range(-15.0, 15.0), 0.0),
+                    vz: self.rng.range(-10.0, 20.0),
+                    life: 0.0,
+                    max: 0.9,
+                    color: Color::new(1.0, 1.0, 1.0, 0.9),
+                    size: self.rng.range(2.0, 4.0),
+                    grav: 120.0,
+                    kind: PKind::Smoke,
+                };
+                self.spawn(p);
             }
         }
         for p in &mut self.particles {
@@ -318,10 +578,6 @@ impl Renderer {
             p.vel *= (1.0 - 1.5 * dt).max(0.0);
         }
         self.particles.retain(|p| p.life < p.max);
-        if self.particles.len() > 900 {
-            let extra = self.particles.len() - 900;
-            self.particles.drain(0..extra);
-        }
         for t in &mut self.texts {
             t.life += dt;
         }
@@ -333,7 +589,7 @@ impl Renderer {
         let many = self.toasts.len() > 1;
         if let Some(t) = self.toasts.front_mut() {
             t.t += dt;
-            let dur = if many { 1.6 } else { 2.6 };
+            let dur = if many { 1.7 } else { 2.7 };
             if t.t > dur {
                 self.toasts.pop_front();
             }
@@ -341,83 +597,239 @@ impl Renderer {
         // snowfall
         let bl = g.blizzard.active > 0.0;
         let wind = if bl { 0.55 } else { 0.06 };
-        for f in &mut self.flakes {
-            f.p.y += f.v * dt * if bl { 0.6 } else { 0.08 };
+        for f in self.flakes.iter_mut().chain(self.near.iter_mut()) {
+            f.p.y += f.v * dt * if bl { 0.6 } else { 0.08 } * (1.0 + f.r * 0.05);
             f.p.x += (wind + (self.t * 1.3 + f.ph).sin() * 0.02) * dt * f.v;
-            if f.p.y > 1.0 {
-                f.p.y -= 1.0;
-            }
-            if f.p.x > 1.0 {
-                f.p.x -= 1.0;
-            }
-            if f.p.x < 0.0 {
-                f.p.x += 1.0;
-            }
+            f.p.y = f.p.y.rem_euclid(1.0);
+            f.p.x = f.p.x.rem_euclid(1.0);
         }
         if g.thaw {
             self.thaw_t = (self.thaw_t + dt / 6.0).min(1.0);
         }
     }
 
-    // ───────────── world ─────────────
-    pub fn draw_world(&mut self, g: &Game) {
+    // ───────────── render-target management ─────────────
+    fn ensure_targets(&mut self) {
+        let dpi = screen_dpi_scale();
+        let mut scale = dpi.max(1.6);
+        let px = self.sw * self.sh * scale * scale;
+        let budget = 5_000_000.0;
+        if px > budget {
+            scale *= (budget / px).sqrt();
+        }
+        let w = (self.sw * scale).round().max(1.0) as u32;
+        let h = (self.sh * scale).round().max(1.0) as u32;
+        let lw = (self.sw / 3.0).round().max(1.0) as u32;
+        let lh = (self.sh / 3.0).round().max(1.0) as u32;
+        if self.rt_key != (w, h, lw, lh) {
+            let s = render_target(w, h);
+            s.texture.set_filter(FilterMode::Linear);
+            let l = render_target(lw, lh);
+            l.texture.set_filter(FilterMode::Linear);
+            self.scene_rt = Some(s);
+            self.light_rt = Some(l);
+            self.rt_key = (w, h, lw, lh);
+        }
+    }
+
+    fn rt_camera(&self, rt: &RenderTarget) -> Camera2D {
+        Camera2D { zoom: vec2(2.0 / self.sw, 2.0 / self.sh), target: vec2(self.sw * 0.5, self.sh * 0.5), render_target: Some(rt.clone()), ..Default::default() }
+    }
+
+    fn ambient(&self, g: &Game) -> Color {
+        let day = Color::new(1.02, 1.03, 1.05, 1.0);
+        let night = Color::new(0.44, 0.52, 0.80, 1.0);
+        let mut a = art::mix(day, night, self.night);
+        // golden hour at the edges of night
+        let phase = (g.time / 300.0 + 0.1).fract();
+        let dusk = (1.0 - ((phase - 0.56).abs() / 0.06).min(1.0)) + (1.0 - ((phase - 0.93).abs() / 0.05).min(1.0));
+        a = art::mix(a, Color::new(1.0, 0.76, 0.62, 1.0), dusk.clamp(0.0, 1.0) * 0.45);
+        if g.cold {
+            a = art::mix(a, Color::new(0.62, 0.74, 0.95, 1.0), 0.35);
+        }
+        if g.thaw {
+            a = art::mix(a, Color::new(1.0, 0.95, 0.85, 1.0), self.thaw_t * 0.3);
+        }
+        a
+    }
+
+    /// Run the full lit frame: scene -> light map -> composite to screen.
+    pub fn render(&mut self, g: &Game) {
+        self.ensure_targets();
+        let scene = self.scene_rt.clone().unwrap();
+        let light = self.light_rt.clone().unwrap();
+        set_camera(&self.rt_camera(&scene));
+        clear_background(Color::new(0.55, 0.66, 0.82, 1.0));
+        self.draw_world(g);
+        gfx::flush_glows();
+
+        // light map
+        set_camera(&self.rt_camera(&light));
+        let amb = self.ambient(g);
+        clear_background(Color::new(amb.r * 0.5, amb.g * 0.5, amb.b * 0.5, 1.0));
+        self.queue_lights(g);
+        gfx::flush_lights(1.0);
+
+        // composite
+        set_default_camera();
+        let bl = g.blizzard.active > 0.0;
+        let sat = if g.cold { 0.8 } else { 1.06 + self.thaw_t * 0.08 };
+        let contrast = 1.05;
+        let vig = 0.55 + self.night * 0.35;
+        let tint = if bl { [0.92, 0.95, 1.0, 0.18] } else { [1.0, 1.0, 1.0, 0.0] };
+        gfx::with_mats(|m| {
+            gl_use_material(&m.composite);
+            m.composite.set_texture("light", light.texture.clone());
+            m.composite.set_uniform("grade", [sat, contrast, vig, (self.t * 7.0).fract() * 10.0]);
+            m.composite.set_uniform("tint", tint);
+        });
+        draw_texture_ex(&scene.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(self.sw, self.sh)), flip_y: false, ..Default::default() });
+        gl_use_default_material();
+    }
+
+    fn queue_lights(&self, g: &Game) {
+        let s = self.zoom;
+        let k = 0.12 + 0.88 * self.night;
+        let t = self.t;
+        if g.hearth.fuel > 0.0 {
+            let fl = 0.88 + 0.08 * (t * 9.0).sin() + 0.04 * (t * 23.0).sin();
+            let r = (warm_radius(g.hearth.level) * 2.1 + 60.0) * s;
+            gfx::light(self.w2s(HEARTH + vec2(0.0, -20.0)), r * fl, Color::new(1.0, 0.55, 0.22, (0.08 + 0.42 * k) * fl));
+            gfx::light(self.w2s(HEARTH + vec2(0.0, -20.0)), r * 0.4, Color::new(1.0, 0.75, 0.45, 0.04 + 0.30 * k));
+        }
+        gfx::light(self.w2s(g.player.pos + vec2(0.0, -20.0)), 170.0 * s, Color::new(1.0, 0.86, 0.65, 0.32 * k));
+        for w in &g.workers {
+            gfx::light(self.w2s(w.pos + vec2(0.0, -20.0)), 90.0 * s, Color::new(1.0, 0.82, 0.55, 0.22 * k));
+        }
+        for gr in &g.grills {
+            if gr.raw > 0 {
+                gfx::light(self.w2s(gr.pos + vec2(0.0, -26.0)), 110.0 * s, Color::new(1.0, 0.5, 0.15, 0.45 * k));
+            }
+        }
+        for (kind, pos) in [(WKind::Lumber, LUMBER_HUT), (WKind::Hunter, HUNTER_LODGE), (WKind::Runner, RUNNER_SHACK), (WKind::Miner, MINER_HUT)] {
+            if g.workers.iter().any(|w| w.kind == kind) {
+                gfx::light(self.w2s(pos + vec2(25.0, -20.0)), 120.0 * s, Color::new(1.0, 0.7, 0.35, 0.45 * k));
+            }
+        }
+        let tents = (g.tent_cap as usize).div_ceil(3);
+        for i in 0..tents {
+            if (i as u32) * 3 < g.residents {
+                gfx::light(self.w2s(tent_pos(i) + vec2(0.0, -10.0)), 80.0 * s, Color::new(1.0, 0.7, 0.35, 0.4 * k));
+            }
+        }
+        if g.coin_pile > 0 {
+            gfx::light(self.w2s(COIN_PILE), 70.0 * s, Color::new(1.0, 0.85, 0.3, 0.3 * k));
+        }
+        gfx::light(self.w2s(COUNTER + vec2(-50.0, -60.0)), 90.0 * s, Color::new(1.0, 0.8, 0.5, 0.25 * k));
+        for i in 0..PADS.len() {
+            if g.pad_ready(i) {
+                gfx::light(self.w2s(PADS[i].pos), 80.0 * s, Color::new(1.0, 0.85, 0.4, 0.25 * k));
+            }
+        }
+        for a in &g.animals {
+            if a.alive && a.kind == Beast::Boss {
+                gfx::light(self.w2s(a.pos + vec2(0.0, -60.0)), 260.0 * s, Color::new(0.4, 0.75, 1.0, 0.35 * k));
+            }
+        }
+        for p in &self.particles {
+            if p.kind == PKind::Spark {
+                gfx::light(self.w2s(p.pos) - vec2(0.0, p.z * s), 14.0 * s, Color::new(1.0, 0.7, 0.3, 0.25 * k));
+            }
+        }
+    }
+
+    // ───────────── world (scene pass) ─────────────
+    fn draw_world(&mut self, g: &Game) {
         let s = self.zoom;
         let t = self.t;
-        let ground = art::mix(art::SNOW, Color::new(0.80, 0.92, 0.78, 1.0), self.thaw_t * 0.6);
-        clear_background(Color::new(0.55, 0.66, 0.82, 1.0));
-        // world floor
         let (x0, y0, x1, y1) = WORLD;
         let a = self.w2s(vec2(x0, y0));
         let b = self.w2s(vec2(x1, y1));
-        draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, ground);
+        // sea of ice around the world
+        gfx::rect_v(0.0, 0.0, self.sw, self.sh, Color::new(0.52, 0.64, 0.82, 1.0), Color::new(0.40, 0.52, 0.74, 1.0));
+        // snow ground (tiled procedural texture)
+        let tile = 320.0;
+        let ts = tile * s;
+        let vx0 = (self.cam.x - self.sw * 0.5 / s - tile).max(x0);
+        let vy0 = (self.cam.y - self.sh * 0.6 / s - tile).max(y0);
+        let vx1 = (self.cam.x + self.sw * 0.5 / s + tile).min(x1);
+        let vy1 = (self.cam.y + self.sh * 0.6 / s + tile).min(y1);
+        let ix0 = ((vx0 - x0) / tile).floor() as i32;
+        let iy0 = ((vy0 - y0) / tile).floor() as i32;
+        let ix1 = ((vx1 - x0) / tile).ceil() as i32;
+        let iy1 = ((vy1 - y0) / tile).ceil() as i32;
+        let ground_tint = art::mix(WHITE, Color::new(0.85, 0.97, 0.82, 1.0), self.thaw_t * 0.7);
+        for iy in iy0..iy1 {
+            for ix in ix0..ix1 {
+                let wx = x0 + ix as f32 * tile;
+                let wy = y0 + iy as f32 * tile;
+                let w = (tile).min(x1 - wx);
+                let h = (tile).min(y1 - wy);
+                if w <= 0.0 || h <= 0.0 {
+                    continue;
+                }
+                let p = self.w2s(vec2(wx, wy));
+                draw_texture_ex(
+                    &self.snow_tex,
+                    p.x,
+                    p.y,
+                    ground_tint,
+                    DrawTextureParams { dest_size: Some(vec2(w * s, h * s)), source: Some(Rect::new(0.0, 0.0, 256.0 * w / tile, 256.0 * h / tile)), ..Default::default() },
+                );
+            }
+        }
+        let _ = ts;
         // zone tints
-        let tints = [None, Some(Color::new(0.75, 0.85, 0.95, 0.25)), Some(Color::new(0.60, 0.62, 0.70, 0.18)), Some(Color::new(0.70, 0.82, 0.86, 0.22)), Some(Color::new(0.95, 0.90, 0.80, 0.2)), Some(Color::new(0.65, 0.80, 1.0, 0.3))];
+        let tints = [None, Some(Color::new(0.70, 0.82, 0.95, 0.20)), Some(Color::new(0.55, 0.58, 0.68, 0.18)), Some(Color::new(0.65, 0.80, 0.85, 0.18)), Some(Color::new(0.95, 0.90, 0.78, 0.16)), Some(Color::new(0.60, 0.78, 1.0, 0.26))];
         for (i, tint) in tints.iter().enumerate() {
             if let Some(c) = tint {
                 let r = zone_rect(i);
                 let a = self.w2s(vec2(r.x, r.y));
-                draw_rectangle(a.x, a.y, r.w * s, r.h * s, *c);
+                gfx::rect(a.x, a.y, r.w * s, r.h * s, *c);
             }
         }
-        // icy cliff edge around the world
-        let edge = Color::new(0.45, 0.58, 0.78, 1.0);
-        draw_rectangle(a.x, b.y, b.x - a.x, 26.0 * s, edge);
-        draw_rectangle(a.x, a.y - 30.0 * s, b.x - a.x, 30.0 * s, darken_c(edge, 0.85));
-        // decals
+        // icy cliff edges
+        gfx::rect_v(a.x, b.y, b.x - a.x, 34.0 * s, Color::new(0.62, 0.74, 0.90, 1.0), Color::new(0.36, 0.48, 0.70, 1.0));
+        gfx::rect_v(a.x, a.y - 34.0 * s, b.x - a.x, 34.0 * s, Color::new(0.36, 0.48, 0.70, 1.0), Color::new(0.55, 0.68, 0.86, 1.0));
+        gfx::rect_h(a.x - 34.0 * s, a.y, 34.0 * s, b.y - a.y, Color::new(0.36, 0.48, 0.70, 1.0), Color::new(0.55, 0.68, 0.86, 1.0));
+        gfx::rect_h(b.x, a.y, 34.0 * s, b.y - a.y, Color::new(0.62, 0.74, 0.90, 1.0), Color::new(0.36, 0.48, 0.70, 1.0));
+        // decals & sparkles
         for (p, k, seed) in &self.decals {
             let sp = self.w2s(*p);
-            if self.on_screen(sp, 60.0 * s) {
+            if !self.on_screen(sp, 70.0 * s) {
+                continue;
+            }
+            if *k == 4 {
+                let tw = ((t * (1.2 + seed * 1.5) + seed * 40.0).sin() * 0.5 + 0.5).powf(10.0);
+                if tw > 0.05 {
+                    gfx::glint(sp, (5.0 + seed * 4.0) * s, Color::new(1.0, 1.0, 1.0, tw * 0.9));
+                }
+            } else {
                 art::decal(sp, s, *k, *seed);
             }
         }
-        // hearth warmth glow on the ground
+        // camp: trodden snow under the camp & queue path
         let hs = self.w2s(HEARTH);
-        let wr = warm_radius(g.hearth.level) * s;
-        let lit = g.hearth.fuel > 0.0;
-        if lit {
-            let fl = 0.85 + 0.15 * (t * 7.0).sin() * (t * 3.1).cos();
-            draw_texture_ex(
-                &self.glow,
-                hs.x - wr * 1.3,
-                hs.y - wr * 0.9,
-                Color::new(1.0, 0.6, 0.2, 0.42 * fl),
-                DrawTextureParams { dest_size: Some(vec2(wr * 2.6, wr * 1.8)), ..Default::default() },
-            );
-        }
-        // queue path / camp ground marks
-        for i in 0..8 {
+        gfx::soft(hs + vec2(0.0, 10.0 * s), 330.0 * s, 170.0 * s, Color::new(0.80, 0.84, 0.92, 0.35));
+        for i in 0..10 {
             let p = self.w2s(QUEUE0 + vec2(i as f32 * 34.0, 8.0));
-            draw_ellipse(p.x, p.y, 12.0 * s, 4.0 * s, 0.0, Color::new(0.7, 0.78, 0.9, 0.35));
+            gfx::soft(p, 16.0 * s, 6.0 * s, Color::new(0.62, 0.72, 0.88, 0.35));
+        }
+        // hearth warmth on the snow
+        if g.hearth.fuel > 0.0 {
+            let wr = warm_radius(g.hearth.level) * s;
+            let fl = 0.85 + 0.15 * (t * 7.0).sin() * (t * 3.1).cos();
+            gfx::soft(hs + vec2(0.0, 6.0 * s), wr * 1.3, wr * 0.85, Color::new(1.0, 0.62, 0.35, 0.16 * fl));
         }
         // footprints
         for (p, born, ang) in &self.footprints {
             let age = t - born;
-            let a = (1.0 - age / 7.0).clamp(0.0, 1.0) * 0.35;
+            let a = (1.0 - age / 7.0).clamp(0.0, 1.0) * 0.45;
             if a <= 0.0 {
                 continue;
             }
             let sp = self.w2s(*p);
-            draw_ellipse(sp.x, sp.y, 4.0 * s, 2.4 * s, ang.to_degrees(), Color::new(0.55, 0.65, 0.82, a));
+            gfx::disc_rot(sp, 4.2 * s, 2.5 * s, *ang, Color::new(0.50, 0.60, 0.80, a));
         }
         // pads (flat on the ground)
         for i in 0..PADS.len() {
@@ -452,7 +864,7 @@ impl Renderer {
         let mut list: Vec<(f32, D)> = Vec::with_capacity(400);
         let vis = |r: &Renderer, p: Vec2, m: f32| r.on_screen(r.w2s(p), m * s);
         for (i, n) in g.nodes.iter().enumerate() {
-            if vis(self, n.pos, 120.0) {
+            if vis(self, n.pos, 130.0) {
                 list.push((n.pos.y, D::Node(i)));
             }
         }
@@ -479,10 +891,10 @@ impl Renderer {
         list.push((COUNTER.y, D::Counter));
         list.push((COIN_PILE.y, D::Coins));
         let huts = [
-            (WKind::Lumber, LUMBER_HUT, Icon::Lumber, Color::new(0.65, 0.22, 0.18, 1.0)),
-            (WKind::Hunter, HUNTER_LODGE, Icon::Hunter, Color::new(0.30, 0.45, 0.30, 1.0)),
-            (WKind::Runner, RUNNER_SHACK, Icon::Runner, Color::new(0.25, 0.40, 0.70, 1.0)),
-            (WKind::Miner, MINER_HUT, Icon::Miner, Color::new(0.45, 0.42, 0.40, 1.0)),
+            (WKind::Lumber, LUMBER_HUT, Icon::Lumber, Color::new(0.70, 0.24, 0.20, 1.0)),
+            (WKind::Hunter, HUNTER_LODGE, Icon::Hunter, Color::new(0.30, 0.50, 0.32, 1.0)),
+            (WKind::Runner, RUNNER_SHACK, Icon::Runner, Color::new(0.26, 0.44, 0.76, 1.0)),
+            (WKind::Miner, MINER_HUT, Icon::Miner, Color::new(0.50, 0.46, 0.44, 1.0)),
         ];
         for (k, pos, ic, col) in huts {
             if g.workers.iter().any(|w| w.kind == k) {
@@ -501,7 +913,7 @@ impl Renderer {
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let player_inbound = g.inbound_player();
-        let mut stack_label: Option<(Vec2, String, Color)> = None;
+        self.stack_label = None;
         for (_, d) in list {
             match d {
                 D::Node(i) => {
@@ -523,16 +935,6 @@ impl Renderer {
                     let a = &g.animals[i];
                     let sp = self.w2s(a.pos);
                     art::beast(a.kind, sp, s, a.face, a.walk_t, a.vel.length() > 6.0, a.flash, a.swipe_anim, t);
-                    if a.hp < a.kind.hp() {
-                        let k = if a.kind == Beast::Boss { 2.2 } else { 1.0 };
-                        let w = 40.0 * k * s;
-                        let y = sp.y - (a.kind.radius() * 1.6 + 30.0) * s * if a.kind == Beast::Boss { 1.3 } else { 1.0 };
-                        draw_rectangle(sp.x - w / 2.0 - 2.0, y - 2.0, w + 4.0, 7.0 * s + 4.0, art::INK);
-                        draw_rectangle(sp.x - w / 2.0, y, w * (a.hp / a.kind.hp()).max(0.0), 7.0 * s, Color::new(0.95, 0.3, 0.3, 1.0));
-                    }
-                    if a.kind == Beast::Boss {
-                        self.text("FROSTJAW", sp.x, sp.y - 150.0 * s, 16.0 * s.max(0.8), Color::new(0.85, 0.95, 1.0, 1.0), 0.5, true);
-                    }
                 }
                 D::Surv(i) => {
                     let sv = &g.survivors[i];
@@ -557,26 +959,13 @@ impl Renderer {
                         t: t + i as f32,
                     };
                     art::person(sp, s, &look, &pose);
-                    // wants bubble
-                    if sv.state == SState::Queue && frozen == 0.0 && sv.pos.distance(QUEUE0) < 120.0 {
-                        let left = sv.want - sv.got;
-                        let bp = sp + vec2(0.0, -62.0 * s);
-                        draw_circle(bp.x, bp.y, 13.0 * s, Color::new(1.0, 1.0, 1.0, 0.92));
-                        draw_triangle(bp + vec2(-4.0, 10.0) * s, bp + vec2(4.0, 10.0) * s, bp + vec2(0.0, 18.0) * s, Color::new(1.0, 1.0, 1.0, 0.92));
-                        art::item(Item::Cooked, bp + vec2(-3.0, 0.0) * s, s * 0.7, -0.3);
-                        if left > 1 {
-                            self.text(&format!("{left}"), bp.x + 11.0 * s, bp.y + 7.0 * s, 12.0 * s.max(0.8), WHITE, 0.5, true);
-                        }
-                    } else if frozen > 0.0 {
-                        art::snowflake(sp + vec2(0.0, -62.0 * s), 9.0 * s, Color::new(0.6, 0.85, 1.0, 1.0));
-                    }
                 }
                 D::Worker(i) => {
                     let w = &g.workers[i];
                     let sp = self.w2s(w.pos);
                     let vis_n = w.stack.len().saturating_sub(g.inbound_worker(i));
                     if !w.stack.is_empty() {
-                        art::stack(sp, s, &w.stack, vis_n, 0.0, w.face, t + i as f32, self.sh);
+                        art::stack(sp, s, &w.stack, vis_n, 0.0, w.face, t + i as f32, self.sh, 0.0);
                     }
                     let (look, tool) = worker_look(w.kind);
                     let pose = Pose {
@@ -601,7 +990,7 @@ impl Renderer {
                     let vis_n = p.stack.len().saturating_sub(player_inbound);
                     let mut top = sp + vec2(0.0, -50.0 * s);
                     if !p.stack.is_empty() {
-                        top = art::stack(sp, s, &p.stack, vis_n, p.lean, p.face, t, self.sh);
+                        top = art::stack(sp, s, &p.stack, vis_n, p.lean, p.face, t, self.sh, self.stack_pop);
                     }
                     let pose = Pose {
                         walk_t: p.walk_t,
@@ -623,7 +1012,7 @@ impl Renderer {
                     if n > 0 {
                         let (txt, col) = if n >= cap { ("MAX".to_string(), Color::new(1.0, 0.35, 0.3, 1.0)) } else { (format!("{}/{}", fmt_num(n as u64), fmt_num(cap as u64)), WHITE) };
                         let y = top.y.max(30.0 * self.u + 70.0 * self.u) - 22.0 * s;
-                        stack_label = Some((vec2(top.x, y), txt, col));
+                        self.stack_label = Some((vec2(top.x, y), txt, col));
                     }
                 }
                 D::Hearth => {
@@ -639,9 +1028,6 @@ impl Renderer {
                     art::grill(sp, s, gr.raw, gr.raw > 0, t);
                     if gr.cooked > 0 {
                         art::item_pile(Some(Item::Cooked), sp + vec2(52.0, 8.0) * s, s, gr.cooked, 2, 40);
-                        if gr.cooked > 40 {
-                            self.text(&fmt_num(gr.cooked as u64), sp.x + 52.0 * s, sp.y + 20.0 * s, 13.0 * s.max(0.8), WHITE, 0.5, true);
-                        }
                     }
                 }
                 D::Counter => {
@@ -649,18 +1035,16 @@ impl Renderer {
                     art::counter(sp, s);
                     if g.counter_meat > 0 {
                         art::item_pile(Some(Item::Cooked), sp + vec2(10.0, -34.0) * s, s, g.counter_meat, 3, 45);
-                        if g.counter_meat > 45 {
-                            self.text(&fmt_num(g.counter_meat as u64), sp.x + 10.0 * s, sp.y + 12.0 * s, 13.0 * s.max(0.8), WHITE, 0.5, true);
-                        }
                     }
                 }
                 D::Coins => {
                     let sp = self.w2s(COIN_PILE);
-                    draw_ellipse(sp.x, sp.y, 30.0 * s, 10.0 * s, 0.0, Color::new(0.9, 0.75, 0.3, 0.25));
+                    gfx::soft(sp, 34.0 * s, 12.0 * s, Color::new(0.95, 0.78, 0.3, 0.30));
                     if g.coin_pile > 0 {
                         let vis_c = (g.coin_pile as f32).sqrt().ceil() as u32 * 3;
                         art::item_pile(None, sp, s, vis_c.min(g.coin_pile as u32), 3, 60);
-                        self.text(&fmt_num(g.coin_pile), sp.x, sp.y + 18.0 * s, 13.0 * s.max(0.8), art::GOLD_LIGHT, 0.5, true);
+                        let tw = ((t * 2.3).sin() * 0.5 + 0.5).powf(6.0);
+                        gfx::glint(sp + vec2(-8.0, -14.0) * s, 9.0 * s, Color::new(1.0, 0.95, 0.7, tw));
                     }
                 }
                 D::Hut(ic, pos, col) => {
@@ -670,15 +1054,15 @@ impl Renderer {
                 D::Tent(i) => {
                     let sp = self.w2s(tent_pos(i));
                     let cols = [Color::new(0.85, 0.45, 0.30, 1.0), Color::new(0.35, 0.55, 0.75, 1.0), Color::new(0.80, 0.70, 0.35, 1.0), Color::new(0.55, 0.65, 0.40, 1.0)];
-                    art::tent(sp, s, cols[i % 4], (i as u32) * 3 < g.residents);
+                    art::tent(sp, s, cols[i % 4], (i as u32) * 3 < g.residents, t);
                 }
                 D::Pickup(i) => {
                     let p = &g.pickups[i];
                     let sp = self.w2s(p.pos);
-                    draw_ellipse(sp.x, sp.y, 7.0 * s, 2.5 * s, 0.0, art::SHADOW);
+                    gfx::soft(sp, 9.0 * s, 3.5 * s, art::SHADOW);
                     let blink = p.age > 105.0 && (t * 10.0).sin() > 0.0;
                     if !blink {
-                        art::item(p.item, sp - vec2(0.0, (p.z + 4.0) * s), s, p.age * 0.0 + (i % 7) as f32 * 0.3);
+                        art::item(p.item, sp - vec2(0.0, (p.z + 4.0) * s), s, (i % 7) as f32 * 0.3);
                     }
                 }
             }
@@ -696,79 +1080,36 @@ impl Renderer {
             if a.x > self.sw || a.y > self.sh || a.x + w < 0.0 || a.y + h < 0.0 {
                 continue;
             }
-            draw_rectangle(a.x, a.y, w, h, Color::new(0.86, 0.91, 0.99, 0.9));
-            // drifts along the edges
-            let step = 60.0;
+            gfx::rect(a.x, a.y, w, h, Color::new(0.86, 0.91, 0.99, 0.88));
+            // billowing cloud bank along the edges + drifting puffs inside
+            let step = 55.0;
+            let edge_puff = |r2: &Renderer, wp: Vec2, seed: f32| {
+                let p = r2.w2s(wp);
+                if r2.on_screen(p, 90.0 * s) {
+                    let wob = ((seed * 0.13 + t * 0.4).sin() * 0.5 + 1.0) * 44.0;
+                    gfx::soft(p, wob * s * 1.4, wob * s, Color::new(0.95, 0.97, 1.0, 0.95));
+                }
+            };
             let mut d = 0.0;
             while d <= r.w {
-                for yy in [r.y, r.y + r.h] {
-                    let p = self.w2s(vec2(r.x + d, yy));
-                    if self.on_screen(p, 60.0 * s) {
-                        let wob = ((d * 0.13 + yy * 0.07).sin() * 0.5 + 1.0) * 26.0;
-                        draw_circle(p.x, p.y, wob * s, Color::new(0.94, 0.97, 1.0, 0.95));
-                    }
-                }
+                edge_puff(self, vec2(r.x + d, r.y), d + r.y);
+                edge_puff(self, vec2(r.x + d, r.y + r.h), d * 1.3 + r.y);
                 d += step;
             }
             let mut d = 0.0;
             while d <= r.h {
-                for xx in [r.x, r.x + r.w] {
-                    let p = self.w2s(vec2(xx, r.y + d));
-                    if self.on_screen(p, 60.0 * s) {
-                        let wob = ((d * 0.11 + xx * 0.05).sin() * 0.5 + 1.0) * 26.0;
-                        draw_circle(p.x, p.y, wob * s, Color::new(0.94, 0.97, 1.0, 0.95));
-                    }
-                }
+                edge_puff(self, vec2(r.x, r.y + d), d * 0.7 + r.x);
+                edge_puff(self, vec2(r.x + r.w, r.y + d), d * 0.9 + r.x);
                 d += step;
             }
-            // label centred on the visible part of the zone
-            let za = self.w2s(vec2(r.x, r.y));
-            let zb = self.w2s(vec2(r.x + r.w, r.y + r.h));
-            let vx0 = za.x.max(0.0);
-            let vx1 = zb.x.min(self.sw);
-            let vy0 = za.y.max(110.0 * self.u);
-            let vy1 = zb.y.min(self.sh);
-            let big_enough = vx1 - vx0 > 200.0 * self.u && vy1 - vy0 > 90.0 * self.u;
-            let sp = vec2((vx0 + vx1) / 2.0, (vy0 + vy1) / 2.0);
-            if big_enough && self.on_screen(sp, 0.0) {
-                let u = self.u;
-                art::lock(sp + vec2(0.0, -26.0 * u), 16.0 * u);
-                self.text(ZONES[z].name, sp.x, sp.y + 4.0 * u, 22.0 * u, Color::new(0.35, 0.45, 0.65, 1.0), 0.5, false);
-                let ok = g.hearth.level >= ZONES[z].level;
-                let sub = if ok { "Unlock it on the pad".to_string() } else { format!("Needs Hearth Lv {}", ZONES[z].level) };
-                self.text(&sub, sp.x, sp.y + 26.0 * u, 14.0 * u, Color::new(0.45, 0.55, 0.72, 1.0), 0.5, false);
-            }
-        }
-
-        // ── pad icons & labels (always on top) ──
-        for i in 0..PADS.len() {
-            if !g.pad_visible(i) {
-                continue;
-            }
-            let d = &PADS[i];
-            let sp = self.w2s(d.pos);
-            if !self.on_screen(sp, 100.0 * s) {
-                continue;
-            }
-            let ready = g.pad_ready(i);
-            let bob = (t * 3.0 + i as f32).sin() * 3.0 * s;
-            let ip = sp + vec2(0.0, -44.0 * s + bob);
-            let ts = s.max(0.75);
-            draw_circle(ip.x, ip.y + 2.0 * s, 17.0 * s, Color::new(0.1, 0.15, 0.3, 0.3));
-            draw_circle(ip.x, ip.y, 17.0 * s, if ready { WHITE } else { Color::new(0.8, 0.82, 0.88, 1.0) });
-            art::icon(d.icon, ip, 13.0 * s, t);
-            self.text(d.label, sp.x, ip.y - 28.0 * s, 13.0 * ts, if ready { WHITE } else { Color::new(0.85, 0.87, 0.92, 1.0) }, 0.5, true);
-            if ready {
-                let rem = d.cost - g.pad_paid[i];
-                let txt = fmt_num(rem);
-                let tw = self.text_width(&txt, 15.0 * ts);
-                let cx = sp.x + 7.0 * ts;
-                art::coin_icon(vec2(cx - tw / 2.0 - 10.0 * ts, sp.y), 7.0 * ts);
-                let afford = g.coins >= rem;
-                self.text(&txt, cx, sp.y, 15.0 * ts, if afford { art::GOLD_LIGHT } else { WHITE }, 0.5, true);
-            } else {
-                art::lock(sp + vec2(-34.0 * ts, 0.0), 8.0 * ts);
-                self.text(&format!("Hearth Lv {}", d.level), sp.x + 6.0 * ts, sp.y, 12.0 * ts, WHITE, 0.5, true);
+            for k in 0..14 {
+                let fk = k as f32;
+                let wx = r.x + ((fk * 0.37 + t * 0.008).fract()) * r.w;
+                let wy = r.y + ((fk * 0.61).fract()) * r.h;
+                let p = self.w2s(vec2(wx, wy));
+                if self.on_screen(p, 200.0 * s) {
+                    gfx::soft(p, 160.0 * s, 70.0 * s, Color::new(1.0, 1.0, 1.0, 0.35));
+                }
             }
         }
 
@@ -788,13 +1129,18 @@ impl Renderer {
             let k = f.t * f.t * (3.0 - 2.0 * f.t);
             let pos = f.from.lerp(to, k);
             let h = f.from_h + (to_h - f.from_h) * k + 70.0 * 4.0 * f.t * (1.0 - f.t);
-            let sp = self.w2s(pos) - vec2(0.0, h * s);
+            let ground = self.w2s(pos);
+            let sp = ground - vec2(0.0, h * s);
             if !self.on_screen(sp, 20.0) {
                 continue;
             }
+            gfx::soft(ground, 6.0 * s, 2.2 * s, Color::new(0.25, 0.34, 0.58, 0.18));
             match f.item {
-                Some(it) => art::item(it, sp, s, f.t * 6.0),
-                None => art::coin(sp, s),
+                Some(it) => art::item(it, sp, s * (1.0 + 0.25 * (f.t * 3.14).sin()), f.t * 6.0),
+                None => {
+                    art::coin(sp, s);
+                    gfx::glow(sp, 8.0 * s, Color::new(1.0, 0.85, 0.3, 0.35));
+                }
             }
         }
 
@@ -802,31 +1148,171 @@ impl Renderer {
         for p in &self.particles {
             let sp = self.w2s(p.pos) - vec2(0.0, p.z * s);
             let a = 1.0 - p.life / p.max;
-            let size = if p.grav < 0.0 && p.color.r < 0.9 { p.size * (1.0 + p.life) } else { p.size };
-            draw_circle(sp.x, sp.y, size * s, art::alpha(p.color, a));
+            match p.kind {
+                PKind::Dot => gfx::ball(sp, p.size * s, p.size * s, art::alpha(p.color, a.min(1.0))),
+                PKind::Smoke => {
+                    let grow = 1.0 + p.life * 1.5;
+                    gfx::soft(sp, p.size * s * grow * 1.6, p.size * s * grow * 1.4, art::alpha(p.color, a));
+                }
+                PKind::Spark => {
+                    gfx::disc(sp, p.size * s, p.size * s, art::alpha(p.color, a));
+                    gfx::glow(sp, p.size * 4.0 * s, art::alpha(p.color, a * 0.6));
+                }
+            }
         }
         // ── rings ──
         for r in &self.rings {
             let sp = self.w2s(r.pos);
             let k = r.t / 0.9;
-            let rad = (40.0 + 200.0 * k) * s;
-            draw_ellipse_lines(sp.x, sp.y, rad, rad * 0.55, 0.0, 6.0 * s * (1.0 - k), art::alpha(r.color, 1.0 - k));
+            let rad = (40.0 + 220.0 * (1.0 - (1.0 - k).powi(3))) * s;
+            gfx::ell_ring(sp, rad, rad * 0.55, 7.0 * s * (1.0 - k), art::alpha(r.color, 1.0 - k));
+            gfx::glow_ell(sp, rad, rad * 0.55, art::alpha(r.color, (1.0 - k) * 0.25));
         }
-        // ── floating texts ──
+    }
+
+    // ───────────── overlays (unlit, screen space) ─────────────
+    pub fn draw_overlay(&mut self, g: &Game) {
+        let s = self.zoom;
+        let t = self.t;
+        let ts = s.max(0.78);
+        // animal hp bars & boss name
+        for a in &g.animals {
+            if !a.alive {
+                continue;
+            }
+            let sp = self.w2s(a.pos);
+            if !self.on_screen(sp, 100.0) {
+                continue;
+            }
+            let boss = a.kind == Beast::Boss;
+            if a.hp < a.kind.hp() {
+                let k = if boss { 2.2 } else { 1.0 };
+                let w = 40.0 * k * s;
+                let y = sp.y - (a.kind.radius() * 1.6 + 30.0) * s * if boss { 1.3 } else { 1.0 };
+                bar(sp.x - w / 2.0, y, w, 7.0 * s.max(0.8), a.hp / a.kind.hp(), Color::new(0.95, 0.3, 0.3, 1.0));
+            }
+            if boss {
+                self.text("FROSTJAW", sp.x, sp.y - 150.0 * s, 17.0 * ts, Color::new(0.85, 0.95, 1.0, 1.0), 0.5, true);
+            }
+        }
+        // survivor wants
+        for sv in &g.survivors {
+            let sp = self.w2s(sv.pos);
+            if !self.on_screen(sp, 40.0) {
+                continue;
+            }
+            let frozen = sv.warmth <= 0.0;
+            if sv.state == SState::Queue && !frozen && sv.pos.distance(QUEUE0) < 120.0 {
+                let left = sv.want - sv.got;
+                let bob = (t * 3.0 + sv.pos.x * 0.1).sin() * 2.0 * s;
+                let bp = sp + vec2(0.0, -64.0 * s + bob);
+                gfx::soft(bp + vec2(0.0, 3.0 * s), 16.0 * s, 13.0 * s, Color::new(0.1, 0.15, 0.3, 0.25));
+                gfx::ball(bp, 14.0 * s, 13.0 * s, WHITE);
+                gfx::tri(bp + vec2(-4.0, 10.0) * s, bp + vec2(4.0, 10.0) * s, bp + vec2(0.0, 18.0) * s, WHITE);
+                art::item(Item::Cooked, bp + vec2(-3.0, 0.0) * s, s * 0.72, -0.3);
+                if left > 1 {
+                    gfx::ball(bp + vec2(11.0, 7.0) * s, 7.0 * s, 7.0 * s, Color::new(0.95, 0.3, 0.25, 1.0));
+                    self.text(&format!("{left}"), bp.x + 11.0 * s, bp.y + 7.0 * s, 11.0 * ts, WHITE, 0.5, false);
+                }
+            } else if frozen {
+                let bp = sp + vec2(0.0, -64.0 * s);
+                gfx::glow(bp, 16.0 * s, Color::new(0.6, 0.85, 1.0, 0.5));
+                art::snowflake(bp, 9.0 * s, Color::new(0.7, 0.9, 1.0, 1.0));
+            }
+        }
+        gfx::flush_glows();
+
+        // zone labels on fog
+        for z in 1..ZONES.len() {
+            if g.zones[z] {
+                continue;
+            }
+            let r = zone_rect(z);
+            let za = self.w2s(vec2(r.x, r.y));
+            let zb = self.w2s(vec2(r.x + r.w, r.y + r.h));
+            let vx0 = za.x.max(0.0);
+            let vx1 = zb.x.min(self.sw);
+            let vy0 = za.y.max(110.0 * self.u);
+            let vy1 = zb.y.min(self.sh);
+            if vx1 - vx0 > 200.0 * self.u && vy1 - vy0 > 90.0 * self.u {
+                let sp = vec2((vx0 + vx1) / 2.0, (vy0 + vy1) / 2.0);
+                let u = self.u;
+                art::lock(sp + vec2(0.0, -28.0 * u), 17.0 * u);
+                self.text(ZONES[z].name, sp.x, sp.y + 4.0 * u, 23.0 * u, Color::new(0.30, 0.40, 0.62, 1.0), 0.5, false);
+                let ok = g.hearth.level >= ZONES[z].level;
+                let sub = if ok { "Unlock it on the pad".to_string() } else { format!("Needs Hearth Lv {}", ZONES[z].level) };
+                self.text(&sub, sp.x, sp.y + 27.0 * u, 14.0 * u, Color::new(0.42, 0.52, 0.70, 1.0), 0.5, false);
+            }
+        }
+
+        // pad icons & labels
+        for i in 0..PADS.len() {
+            if !g.pad_visible(i) {
+                continue;
+            }
+            let d = &PADS[i];
+            let sp = self.w2s(d.pos);
+            if !self.on_screen(sp, 100.0 * s) {
+                continue;
+            }
+            let ready = g.pad_ready(i);
+            let bob = (t * 3.0 + i as f32).sin() * 3.0 * s;
+            let ip = sp + vec2(0.0, -46.0 * s + bob);
+            gfx::soft(ip + vec2(0.0, 4.0 * s), 20.0 * s, 18.0 * s, Color::new(0.08, 0.12, 0.28, 0.35));
+            gfx::ball(ip, 18.0 * s, 18.0 * s, if ready { WHITE } else { Color::new(0.78, 0.80, 0.86, 1.0) });
+            gfx::ring(ip, 18.0 * s, 18.0 * s, if ready { art::GOLD } else { Color::new(0.6, 0.62, 0.7, 1.0) });
+            art::icon(d.icon, ip, 13.0 * s, t);
+            self.text(d.label, sp.x, ip.y - 30.0 * s, 13.0 * ts, if ready { WHITE } else { Color::new(0.85, 0.87, 0.92, 1.0) }, 0.5, true);
+            if ready {
+                let rem = d.cost - g.pad_paid[i];
+                let txt = fmt_num(rem);
+                let tw = self.text_width(&txt, 15.0 * ts);
+                let cx = sp.x + 7.0 * ts;
+                art::coin_icon(vec2(cx - tw / 2.0 - 10.0 * ts, sp.y), 7.0 * ts);
+                let afford = g.coins >= rem;
+                self.text(&txt, cx, sp.y, 15.0 * ts, if afford { art::GOLD_LIGHT } else { WHITE }, 0.5, true);
+            } else {
+                art::lock(sp + vec2(-34.0 * ts, 0.0), 8.0 * ts);
+                self.text(&format!("Hearth Lv {}", d.level), sp.x + 6.0 * ts, sp.y, 12.0 * ts, WHITE, 0.5, true);
+            }
+        }
+        // pile counts
+        for gr in &g.grills {
+            if gr.cooked > 40 {
+                let sp = self.w2s(gr.pos);
+                self.text(&fmt_num(gr.cooked as u64), sp.x + 52.0 * s, sp.y + 20.0 * s, 13.0 * ts, WHITE, 0.5, true);
+            }
+        }
+        if g.counter_meat > 45 {
+            let sp = self.w2s(COUNTER);
+            self.text(&fmt_num(g.counter_meat as u64), sp.x + 10.0 * s, sp.y + 12.0 * s, 13.0 * ts, WHITE, 0.5, true);
+        }
+        if g.coin_pile > 0 {
+            let sp = self.w2s(COIN_PILE);
+            self.text(&fmt_num(g.coin_pile), sp.x, sp.y + 20.0 * s, 14.0 * ts, art::GOLD_LIGHT, 0.5, true);
+        }
+        // floating texts
         for ft in &self.texts {
             let sp = self.w2s(ft.pos) - vec2(0.0, ft.life * 50.0 * s);
             let a = (1.0 - ft.life / 1.3).clamp(0.0, 1.0);
             let pop = 1.0 + (1.0 - (ft.life * 6.0).min(1.0)) * 0.5;
-            self.text(&ft.text, sp.x, sp.y, 18.0 * s.max(0.8) * pop, art::alpha(ft.color, a), 0.5, true);
+            self.text(&ft.text, sp.x, sp.y, 18.0 * ts * pop, art::alpha(ft.color, a), 0.5, true);
         }
-        // ── stack counter ──
-        if let Some((p, txt, col)) = stack_label {
-            let bounce = if txt == "MAX" { (t * 8.0).sin().abs() * 4.0 } else { 0.0 };
-            self.text(&txt, p.x, p.y - bounce, 17.0 * s.max(0.85), col, 0.5, true);
+        // stack counter
+        if let Some((p, txt, col)) = self.stack_label.clone() {
+            let max = txt == "MAX";
+            let bounce = if max { (t * 8.0).sin().abs() * 4.0 } else { 0.0 };
+            let pop = 1.0 + self.stack_pop * 0.25;
+            if max {
+                let w = self.text_width(&txt, 17.0 * ts) + 18.0 * ts;
+                gfx::rrect(p.x - w / 2.0, p.y - bounce - 13.0 * ts, w, 26.0 * ts, 13.0 * ts, Color::new(1.0, 0.35, 0.3, 1.0), Color::new(0.75, 0.12, 0.12, 1.0));
+                self.text(&txt, p.x, p.y - bounce, 17.0 * ts, WHITE, 0.5, false);
+            } else {
+                self.text(&txt, p.x, p.y - bounce, 17.0 * ts * pop, col, 0.5, true);
+            }
         }
     }
 
-    // ───────────── screen-space overlays ─────────────
     pub fn draw_weather(&self, g: &Game) {
         let bl = g.blizzard.active > 0.0;
         let n = if bl { self.flakes.len() } else { 90 };
@@ -835,18 +1321,28 @@ impl Renderer {
             let y = f.p.y * self.sh;
             let r = f.r * self.u * if bl { 1.2 } else { 1.0 };
             if bl {
-                draw_line(x, y, x - 8.0 * r, y - 2.0 * r, r * 0.8, Color::new(1.0, 1.0, 1.0, 0.75));
+                gfx::line(vec2(x, y), vec2(x - 8.0 * r, y - 2.0 * r), r * 0.8, Color::new(1.0, 1.0, 1.0, 0.7));
             } else {
-                draw_circle(x, y, r, Color::new(1.0, 1.0, 1.0, 0.8));
+                gfx::disc(vec2(x, y), r, r, Color::new(1.0, 1.0, 1.0, 0.85 - self.night * 0.35));
             }
         }
-        if bl {
-            draw_rectangle(0.0, 0.0, self.sw, self.sh, Color::new(0.92, 0.96, 1.0, 0.22));
+        // out-of-focus foreground flakes
+        for f in &self.near {
+            let x = f.p.x * self.sw;
+            let y = f.p.y * self.sh;
+            gfx::soft(vec2(x, y), f.r * self.u * 1.6, f.r * self.u * 1.6, Color::new(0.9, 0.95, 1.0, 0.22 - self.night * 0.14));
         }
-        // vignette
-        let cold = g.cold;
-        let vc = if cold { Color::new(0.55, 0.80, 1.0, 0.75 + 0.15 * (self.t * 3.0).sin()) } else { Color::new(0.10, 0.15, 0.30, 0.35) };
-        draw_texture_ex(&self.vignette, -self.sw * 0.1, -self.sh * 0.1, vc, DrawTextureParams { dest_size: Some(vec2(self.sw * 1.2, self.sh * 1.2)), ..Default::default() });
+        if self.flash > 0.0 {
+            gfx::rect(0.0, 0.0, self.sw, self.sh, Color::new(1.0, 0.95, 0.85, self.flash * 0.5));
+        }
+        if g.cold {
+            let a = 0.35 + 0.15 * (self.t * 3.0).sin();
+            let e = self.sw.max(self.sh) * 0.9;
+            gfx::sprite_ring_frame(self.sw, self.sh, e, Color::new(0.75, 0.92, 1.0, a));
+        }
+        if self.fade > 0.0 {
+            gfx::rect(0.0, 0.0, self.sw, self.sh, Color::new(1.0, 1.0, 1.0, self.fade));
+        }
     }
 
     pub fn draw_hud(&mut self, g: &Game, show_objective: bool) {
@@ -855,46 +1351,65 @@ impl Renderer {
         let pad = 10.0 * u;
         let top = pad + safe_top();
         // coins pill
-        let coins = fmt_num(g.coins);
+        let coins = fmt_num(self.coin_disp.round() as u64);
+        let bump = 1.0 + self.coin_bump * 0.18;
         let cw = self.text_width(&coins, 22.0 * u);
-        pill(pad, top, cw + 52.0 * u, 36.0 * u);
-        art::coin_icon(vec2(pad + 19.0 * u, top + 18.0 * u), 11.0 * u);
-        self.text(&coins, pad + 36.0 * u, top + 18.0 * u, 22.0 * u, WHITE, 0.0, true);
+        pill(pad, top, cw + 56.0 * u, 38.0 * u);
+        let icon_c = vec2(pad + 20.0 * u, top + 19.0 * u);
+        art::coin_icon(icon_c, 12.0 * u * bump);
+        if self.coin_bump > 0.0 {
+            gfx::glow(icon_c, 26.0 * u, Color::new(1.0, 0.85, 0.3, 0.5 * self.coin_bump));
+            gfx::flush_glows();
+        }
+        self.text(&coins, pad + 38.0 * u, top + 19.0 * u, 22.0 * u * bump, WHITE, 0.0, true);
+        // flying UI coins
+        for c in &self.ui_coins {
+            if c.delay > 0.0 {
+                continue;
+            }
+            let k = c.t * c.t;
+            let p = c.from.lerp(icon_c, k) + vec2(c.arc * (1.0 - k) * c.t, -60.0 * u * (4.0 * c.t * (1.0 - c.t)));
+            art::coin_icon(p, 9.0 * u * (1.0 - 0.3 * k));
+        }
 
-        // hearth panel (top centre / right)
-        let pw = 170.0 * u;
-        let px = (self.sw - pw - pad - 46.0 * u).max(pad + cw + 64.0 * u);
-        pill(px, top, pw, 36.0 * u);
-        art::flame_icon(vec2(px + 18.0 * u, top + 18.0 * u), 13.0 * u, t, g.hearth.fuel > 0.0);
-        self.text(&format!("Lv {}", g.hearth.level), px + 34.0 * u, top + 12.0 * u, 13.0 * u, WHITE, 0.0, true);
-        // xp bar
-        let bx = px + 76.0 * u;
-        let bw = pw - 86.0 * u;
+        // hearth panel
+        let pw = 176.0 * u;
+        let px = (self.sw - pw - pad - 50.0 * u).max(pad + cw + 66.0 * u);
+        pill(px, top, pw, 38.0 * u);
+        art::flame_icon(vec2(px + 19.0 * u, top + 19.0 * u), 13.0 * u, t, g.hearth.fuel > 0.0);
+        gfx::flush_glows();
+        self.text(&format!("Lv {}", g.hearth.level), px + 36.0 * u, top + 12.5 * u, 13.0 * u, art::GOLD_LIGHT, 0.0, true);
+        let bx = px + 80.0 * u;
+        let bw = pw - 92.0 * u;
         let frac = match g.xp_need() {
             Some(n) => g.hearth.xp as f32 / n as f32,
             None => 1.0,
         };
-        bar(bx, top + 7.0 * u, bw, 9.0 * u, frac, Color::new(1.0, 0.75, 0.25, 1.0));
-        // fuel bar
+        bar(bx, top + 7.0 * u, bw, 10.0 * u, frac, Color::new(1.0, 0.78, 0.25, 1.0));
         let ff = g.hearth.fuel / fuel_cap(g.hearth.level);
-        let fcol = if ff < 0.2 { Color::new(0.95, 0.3, 0.25, 1.0) } else { Color::new(1.0, 0.5, 0.15, 1.0) };
-        self.text("fuel", px + 34.0 * u, top + 26.0 * u, 11.0 * u, Color::new(0.85, 0.9, 1.0, 1.0), 0.0, false);
-        bar(bx, top + 21.0 * u, bw, 9.0 * u, ff, fcol);
+        let low = ff < 0.2;
+        let fcol = if low { Color::new(0.95, 0.3 + 0.2 * (t * 8.0).sin().abs(), 0.25, 1.0) } else { Color::new(1.0, 0.48, 0.14, 1.0) };
+        self.text("fuel", px + 36.0 * u, top + 27.0 * u, 11.0 * u, Color::new(0.85, 0.9, 1.0, 1.0), 0.0, false);
+        bar(bx, top + 21.5 * u, bw, 10.0 * u, ff, fcol);
         if g.blizzard.active > 0.0 {
-            self.text("BLIZZARD x3", px + pw / 2.0, top + 46.0 * u, 13.0 * u, Color::new(0.75, 0.9, 1.0, 1.0), 0.5, true);
+            self.text("BLIZZARD x3", px + pw / 2.0, top + 50.0 * u, 13.0 * u, Color::new(0.75, 0.9, 1.0, 1.0), 0.5, true);
         }
 
         // objective
         if show_objective {
             if let Some((txt, target)) = g.objective() {
-                let y = top + 64.0 * u;
+                let y = top + 68.0 * u;
                 let tw = self.text_width(&txt, 16.0 * u);
-                let w = tw + 30.0 * u;
+                let w = tw + 44.0 * u;
                 let x = self.sw / 2.0 - w / 2.0;
-                draw_rectangle(x, y - 15.0 * u, w, 30.0 * u, Color::new(0.08, 0.12, 0.25, 0.72));
                 let warn = g.cold;
-                let col = if warn { Color::new(1.0, 0.75, 0.6, 1.0) } else { WHITE };
-                self.text(&txt, self.sw / 2.0, y, 16.0 * u, col, 0.5, false);
+                let (c0, c1) = if warn { (Color::new(0.75, 0.18, 0.15, 0.95), Color::new(0.45, 0.08, 0.08, 0.95)) } else { (Color::new(0.16, 0.24, 0.48, 0.92), Color::new(0.07, 0.11, 0.26, 0.92)) };
+                gfx::soft(vec2(self.sw / 2.0, y + 6.0 * u), w * 0.6, 22.0 * u, Color::new(0.0, 0.0, 0.1, 0.25));
+                gfx::rrect(x, y - 16.0 * u, w, 32.0 * u, 16.0 * u, c0, c1);
+                gfx::rrect(x + 3.0 * u, y - 14.0 * u, w - 6.0 * u, 10.0 * u, 8.0 * u, Color::new(1.0, 1.0, 1.0, 0.14), Color::new(1.0, 1.0, 1.0, 0.0));
+                gfx::ball(vec2(x + 18.0 * u, y), 8.0 * u, 8.0 * u, art::GOLD);
+                self.text("!", x + 18.0 * u, y, 13.0 * u, art::INK, 0.5, false);
+                self.text(&txt, self.sw / 2.0 + 10.0 * u, y, 16.0 * u, WHITE, 0.5, false);
                 self.arrow_to(target, warn);
             }
         }
@@ -904,7 +1419,7 @@ impl Renderer {
             let k = (to.t * 5.0).min(1.0);
             let pop = 1.0 + (1.0 - k) * 0.6 + ((to.t * 5.0).min(std::f32::consts::PI)).sin() * 0.06;
             let y = self.sh * 0.30;
-            let a = if to.t > 2.2 { (1.0 - (to.t - 2.2) / 0.4).max(0.0) } else { 1.0 };
+            let a = if to.t > 2.3 { (1.0 - (to.t - 2.3) / 0.4).max(0.0) } else { 1.0 };
             let mut size = 30.0 * u;
             let natural = self.text_width(&to.title, size);
             let maxw = self.sw - 50.0 * u;
@@ -913,10 +1428,24 @@ impl Renderer {
             }
             let tw = self.text_width(&to.title, size) * pop;
             let w = (tw + 60.0 * u).max(self.text_width(&to.sub, 15.0 * u) + 40.0 * u).min(self.sw - 16.0 * u);
-            draw_rectangle(self.sw / 2.0 - w / 2.0, y - 30.0 * u, w, 78.0 * u, Color::new(0.08, 0.12, 0.25, 0.75 * a));
-            draw_rectangle(self.sw / 2.0 - w / 2.0, y - 30.0 * u, w, 4.0 * u, Color::new(1.0, 0.75, 0.25, a));
-            self.text(&to.title, self.sw / 2.0, y, size * pop, Color::new(1.0, 0.88, 0.35, a), 0.5, true);
-            self.text(&to.sub, self.sw / 2.0, y + 30.0 * u, 15.0 * u, Color::new(1.0, 1.0, 1.0, a), 0.5, false);
+            let cx = self.sw / 2.0;
+            // light rays
+            let rays = to.title.starts_with("HEARTH") || to.title.starts_with("THE THAW") || to.title.starts_with("FROSTJAW") || to.title.starts_with("UNLOCKED");
+            if rays {
+                let rr = 190.0 * u * k;
+                for i in 0..12 {
+                    let ang = i as f32 / 12.0 * std::f32::consts::TAU + t * 0.4;
+                    let a1 = ang - 0.11;
+                    let a2 = ang + 0.11;
+                    gfx::tri3(vec2(cx, y + 6.0 * u), vec2(cx + a1.cos() * rr, y + 6.0 * u + a1.sin() * rr), vec2(cx + a2.cos() * rr, y + 6.0 * u + a2.sin() * rr), Color::new(1.0, 0.9, 0.5, 0.35 * a), Color::new(1.0, 0.9, 0.5, 0.0), Color::new(1.0, 0.9, 0.5, 0.0));
+                }
+            }
+            gfx::soft(vec2(cx, y + 18.0 * u), w * 0.6, 50.0 * u, Color::new(0.0, 0.0, 0.1, 0.35 * a));
+            gfx::rrect(cx - w / 2.0 - 3.0 * u, y - 33.0 * u, w + 6.0 * u, 84.0 * u, 16.0 * u, Color::new(1.0, 0.85, 0.4, a), Color::new(0.85, 0.5, 0.12, a));
+            gfx::rrect(cx - w / 2.0, y - 30.0 * u, w, 78.0 * u, 14.0 * u, Color::new(0.18, 0.26, 0.52, 0.97 * a), Color::new(0.07, 0.10, 0.25, 0.97 * a));
+            gfx::rrect(cx - w / 2.0 + 4.0 * u, y - 27.0 * u, w - 8.0 * u, 22.0 * u, 11.0 * u, Color::new(1.0, 1.0, 1.0, 0.13 * a), Color::new(1.0, 1.0, 1.0, 0.0));
+            self.text(&to.title, cx, y, size * pop, Color::new(1.0, 0.88, 0.35, a), 0.5, true);
+            self.text(&to.sub, cx, y + 30.0 * u, 15.0 * u, Color::new(1.0, 1.0, 1.0, a), 0.5, false);
         }
     }
 
@@ -924,16 +1453,19 @@ impl Renderer {
         let sp = self.w2s(target);
         let u = self.u;
         let col = if warn { Color::new(1.0, 0.45, 0.3, 1.0) } else { Color::new(1.0, 0.85, 0.2, 1.0) };
+        let col2 = if warn { Color::new(0.8, 0.15, 0.1, 1.0) } else { Color::new(0.95, 0.55, 0.05, 1.0) };
         let m = 40.0 * u;
         if sp.x > m && sp.x < self.sw - m && sp.y > m * 3.0 && sp.y < self.sh - m {
             let bob = (self.t * 6.0).sin().abs() * 10.0 * u;
             let tip = sp + vec2(0.0, -70.0 * self.zoom - bob);
             let w = 14.0 * u;
-            draw_triangle(tip + vec2(-w - 2.0, -w * 1.4 - 2.0), tip + vec2(w + 2.0, -w * 1.4 - 2.0), tip + vec2(0.0, 3.0), art::INK);
-            draw_triangle(tip + vec2(-w, -w * 1.4), tip + vec2(w, -w * 1.4), tip, col);
-            draw_rectangle(tip.x - w * 0.4, tip.y - w * 2.6, w * 0.8, w * 1.3, col);
+            gfx::glow(tip + vec2(0.0, -w), w * 2.5, art::alpha(col, 0.4));
+            gfx::flush_glows();
+            gfx::tri(tip + vec2(-w - 2.5, -w * 1.4 - 2.5), tip + vec2(w + 2.5, -w * 1.4 - 2.5), tip + vec2(0.0, 3.5), art::INK);
+            gfx::rect(tip.x - w * 0.4 - 2.5, tip.y - w * 2.7 - 2.5, w * 0.8 + 5.0, w * 1.4 + 2.0, art::INK);
+            gfx::tri3(tip + vec2(-w, -w * 1.4), tip + vec2(w, -w * 1.4), tip, col, col, col2);
+            gfx::rect_v(tip.x - w * 0.4, tip.y - w * 2.7, w * 0.8, w * 1.35, col, col);
         } else {
-            // edge arrow
             let c = vec2(self.sw / 2.0, self.sh * 0.56);
             let d = (sp - c).normalize_or_zero();
             let hx = self.sw / 2.0 - m;
@@ -943,48 +1475,65 @@ impl Renderer {
             let perp = vec2(-d.y, d.x);
             let s = 16.0 * u;
             let pulse = 1.0 + (self.t * 6.0).sin() * 0.12;
-            draw_circle(p.x, p.y, s * 1.5 * pulse, art::alpha(art::INK, 0.5));
-            draw_triangle(p + d * s * 1.2, p - d * s * 0.6 + perp * s * 0.9, p - d * s * 0.6 - perp * s * 0.9, col);
+            gfx::ball(p, s * 1.6 * pulse, s * 1.6 * pulse, Color::new(0.10, 0.14, 0.30, 0.85));
+            gfx::ring(p, s * 1.6 * pulse, s * 1.6 * pulse, col);
+            gfx::tri3(p + d * s * 1.15, p - d * s * 0.6 + perp * s * 0.85, p - d * s * 0.6 - perp * s * 0.85, col, col2, col2);
         }
     }
 
     pub fn draw_joystick(&self, origin: Vec2, cur: Vec2) {
         let r = 58.0 * self.u;
-        draw_circle(origin.x, origin.y, r, Color::new(1.0, 1.0, 1.0, 0.16));
-        draw_circle_lines(origin.x, origin.y, r, 3.0 * self.u, Color::new(1.0, 1.0, 1.0, 0.45));
+        gfx::soft(origin, r * 1.2, r * 1.2, Color::new(0.05, 0.08, 0.2, 0.25));
+        gfx::ring(origin, r, r, Color::new(1.0, 1.0, 1.0, 0.55));
         let d = cur - origin;
         let k = if d.length() > r { d.normalize() * r } else { d };
-        draw_circle(origin.x + k.x, origin.y + k.y, r * 0.45, Color::new(1.0, 1.0, 1.0, 0.6));
+        gfx::ball(origin + k, r * 0.45, r * 0.45, Color::new(0.95, 0.97, 1.0, 0.85));
     }
-}
-
-fn darken_c(c: Color, k: f32) -> Color {
-    Color::new(c.r * k, c.g * k, c.b * k, c.a)
 }
 
 pub fn safe_top() -> f32 {
     0.0
 }
 
+/// Glossy HUD capsule.
 pub fn pill(x: f32, y: f32, w: f32, h: f32) {
     let r = h / 2.0;
-    let c = Color::new(0.11, 0.15, 0.30, 1.0);
-    draw_rectangle(x + r, y, w - 2.0 * r, h, c);
-    draw_circle(x + r, y + r, r, c);
-    draw_circle(x + w - r, y + r, r, c);
+    gfx::soft(vec2(x + w / 2.0, y + h * 0.75), w * 0.6, h * 0.7, Color::new(0.0, 0.02, 0.1, 0.3));
+    gfx::rrect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, r + 2.0, Color::new(0.55, 0.68, 0.95, 0.9), Color::new(0.25, 0.32, 0.55, 0.9));
+    gfx::rrect(x, y, w, h, r, Color::new(0.17, 0.24, 0.46, 1.0), Color::new(0.07, 0.10, 0.24, 1.0));
+    gfx::rrect(x + 3.0, y + 2.0, w - 6.0, h * 0.42, r * 0.8, Color::new(1.0, 1.0, 1.0, 0.16), Color::new(1.0, 1.0, 1.0, 0.02));
 }
 
 pub fn bar(x: f32, y: f32, w: f32, h: f32, frac: f32, col: Color) {
-    draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.45));
-    draw_rectangle(x + 1.0, y + 1.0, (w - 2.0) * frac.clamp(0.0, 1.0), h - 2.0, col);
-    draw_rectangle(x + 1.0, y + 1.0, (w - 2.0) * frac.clamp(0.0, 1.0), (h - 2.0) * 0.4, Color::new(1.0, 1.0, 1.0, 0.25));
+    let r = h / 2.0;
+    gfx::rrect(x, y, w, h, r, Color::new(0.0, 0.0, 0.05, 0.55), Color::new(0.0, 0.0, 0.05, 0.35));
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let fw = ((w - 2.0) * f).max(h - 2.0);
+        gfx::rrect(x + 1.0, y + 1.0, fw, h - 2.0, r - 1.0, art::lighten(col, 0.25), art::darken(col, 0.8));
+        gfx::rrect(x + 2.0, y + 1.5, (fw - 2.0).max(0.0), (h - 2.0) * 0.38, r * 0.5, Color::new(1.0, 1.0, 1.0, 0.35), Color::new(1.0, 1.0, 1.0, 0.05));
+    }
+}
+
+/// Glossy rounded button. Returns true when `pressed` lands inside.
+pub fn button(r: &Renderer, rect: Rect, label: &str, col: Color, pressed: Option<Vec2>, held: Option<Vec2>) -> bool {
+    let u = r.u;
+    let down = held.is_some_and(|p| rect.contains(p));
+    let dy = if down { 3.0 * u } else { 0.0 };
+    let rad = rect.h * 0.32;
+    gfx::soft(vec2(rect.x + rect.w / 2.0, rect.y + rect.h * 0.9), rect.w * 0.55, rect.h * 0.45, Color::new(0.0, 0.0, 0.1, 0.35));
+    gfx::rrect(rect.x, rect.y + 5.0 * u, rect.w, rect.h, rad, art::darken(col, 0.5), art::darken(col, 0.4));
+    gfx::rrect(rect.x, rect.y + dy, rect.w, rect.h, rad, art::lighten(col, 0.18), art::darken(col, 0.82));
+    gfx::rrect(rect.x + 4.0 * u, rect.y + dy + 3.0 * u, rect.w - 8.0 * u, rect.h * 0.42, rad * 0.8, Color::new(1.0, 1.0, 1.0, 0.28), Color::new(1.0, 1.0, 1.0, 0.04));
+    r.text(label, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0 + dy, 19.0 * u, WHITE, 0.5, true);
+    pressed.is_some_and(|p| rect.contains(p))
 }
 
 pub fn worker_look(k: WKind) -> (Look, Tool) {
     match k {
-        WKind::Lumber => (Look { coat: Color::new(0.20, 0.50, 0.30, 1.0), trim: Color::new(0.95, 0.92, 0.85, 1.0), hat: Color::new(0.85, 0.20, 0.20, 1.0), skin: Color::new(0.95, 0.76, 0.60, 1.0) }, Tool::Axe),
-        WKind::Hunter => (Look { coat: Color::new(0.52, 0.36, 0.20, 1.0), trim: Color::new(0.90, 0.85, 0.75, 1.0), hat: Color::new(0.35, 0.25, 0.15, 1.0), skin: Color::new(0.78, 0.56, 0.40, 1.0) }, Tool::Bow),
-        WKind::Runner => (Look { coat: Color::new(0.20, 0.45, 0.85, 1.0), trim: Color::new(0.95, 0.95, 1.0, 1.0), hat: Color::new(1.0, 1.0, 1.0, 1.0), skin: Color::new(1.0, 0.84, 0.70, 1.0) }, Tool::None),
-        WKind::Miner => (Look { coat: Color::new(0.85, 0.62, 0.15, 1.0), trim: Color::new(0.55, 0.55, 0.60, 1.0), hat: Color::new(0.60, 0.60, 0.65, 1.0), skin: Color::new(0.60, 0.42, 0.30, 1.0) }, Tool::Pick),
+        WKind::Lumber => (Look { coat: Color::new(0.20, 0.50, 0.30, 1.0), trim: Color::new(0.95, 0.92, 0.85, 1.0), hat: Color::new(0.85, 0.20, 0.20, 1.0), skin: Color::new(0.95, 0.76, 0.60, 1.0), scarf: Color::new(0.85, 0.20, 0.20, 1.0) }, Tool::Axe),
+        WKind::Hunter => (Look { coat: Color::new(0.52, 0.36, 0.20, 1.0), trim: Color::new(0.90, 0.85, 0.75, 1.0), hat: Color::new(0.35, 0.25, 0.15, 1.0), skin: Color::new(0.78, 0.56, 0.40, 1.0), scarf: Color::new(0.35, 0.50, 0.30, 1.0) }, Tool::Bow),
+        WKind::Runner => (Look { coat: Color::new(0.20, 0.45, 0.85, 1.0), trim: Color::new(0.95, 0.95, 1.0, 1.0), hat: Color::new(1.0, 1.0, 1.0, 1.0), skin: Color::new(1.0, 0.84, 0.70, 1.0), scarf: Color::new(1.0, 0.80, 0.20, 1.0) }, Tool::None),
+        WKind::Miner => (Look { coat: Color::new(0.85, 0.62, 0.15, 1.0), trim: Color::new(0.55, 0.55, 0.60, 1.0), hat: Color::new(0.60, 0.60, 0.65, 1.0), skin: Color::new(0.60, 0.42, 0.30, 1.0), scarf: Color::new(0.30, 0.30, 0.35, 1.0) }, Tool::Pick),
     }
 }
