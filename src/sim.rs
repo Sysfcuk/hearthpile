@@ -13,10 +13,15 @@ pub enum Item {
     Raw,
     Cooked,
     Coal,
+    Fish,
 }
 
 impl Item {
-    pub const ALL: [Item; 4] = [Item::Log, Item::Raw, Item::Cooked, Item::Coal];
+    pub const ALL: [Item; 5] = [Item::Log, Item::Raw, Item::Cooked, Item::Coal, Item::Fish];
+    /// Goes on the grill (fish counts double).
+    pub fn grillable(self) -> bool {
+        matches!(self, Item::Raw | Item::Fish)
+    }
     pub fn fuel(self) -> f32 {
         match self {
             Item::Log => 1.0,
@@ -30,6 +35,7 @@ impl Item {
             Item::Raw => 'R',
             Item::Cooked => 'C',
             Item::Coal => 'K',
+            Item::Fish => 'F',
         }
     }
     pub fn from_code(c: char) -> Option<Item> {
@@ -127,6 +133,32 @@ pub fn tent_pos(i: usize) -> Vec2 {
     let col = i % 5;
     let row = i / 5;
     TENT0 + vec2(col as f32 * 88.0 + (row % 2) as f32 * 30.0, row as f32 * 70.0)
+}
+
+/// Frozen lakes (centre x, y, radius x, y). Each has a fishing hole in the middle.
+pub const LAKES: [(f32, f32, f32, f32); 4] = [(-330.0, 930.0, 230.0, 110.0), (360.0, 1080.0, 160.0, 80.0), (320.0, -1180.0, 190.0, 90.0), (-1250.0, 260.0, 150.0, 75.0)];
+/// Is `p` on (or within `margin` of) a frozen lake?
+pub fn on_lake(p: Vec2, margin: f32) -> bool {
+    LAKES.iter().any(|&(x, y, rx, ry)| {
+        let dx = (p.x - x) / (rx + margin);
+        let dy = (p.y - y) / (ry + margin);
+        dx * dx + dy * dy < 1.0
+    })
+}
+pub fn hole_pos(i: usize) -> Vec2 {
+    vec2(LAKES[i].0, LAKES[i].1)
+}
+
+/// The husky pup: follows you and fetches loose items.
+pub struct Pet {
+    pub pos: Vec2,
+    pub face: f32,
+    pub walk_t: f32,
+    pub moving: bool,
+    pub target: Option<Vec2>,
+    pub carry: Option<Item>,
+    pub bark_t: f32,
+    pub wag: f32,
 }
 
 pub const PLAYER_R: f32 = 14.0;
@@ -324,6 +356,7 @@ pub enum Effect {
     Tent(u32),
     Zone(usize),
     NewCamp,
+    Pet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -339,6 +372,7 @@ pub enum Icon {
     Tent,
     Zone,
     Journey,
+    Pet,
 }
 
 pub struct PadDef {
@@ -403,6 +437,7 @@ pub const PADS: &[PadDef] = &[
     pad!("zone5", "Frostjaw's Den", Zone, 740.0, -1100.0, 20000, &["zone4"], 8, Effect::Zone(5)),
     pad!("pack6", "Ridiculous Pack", Pack, PACK_PAD.0, PACK_PAD.1, 40000, &["pack5"], 9, Effect::Pack(6)),
     pad!("journey", "Journey North", Journey, 0.0, -230.0, 30000, &[], 10, Effect::NewCamp),
+    pad!("husky", "Husky Pup", Pet, 320.0, -110.0, 250, &["pack1"], 2, Effect::Pet),
 ];
 
 pub fn roman(n: u32) -> String {
@@ -436,8 +471,6 @@ pub struct Grill {
     pub cooked: u32,
     pub cook_t: f32,
 }
-pub const GRILL_RAW_CAP: u32 = 80;
-pub const GRILL_COOKED_CAP: u32 = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SState {
@@ -494,6 +527,8 @@ pub struct Player {
     pub coin_xfer: f32,
     pub pad_xfer: f32,
     pub hurt: f32,
+    /// Biggest stack size since arriving at a station: unloading keeps that pace.
+    pub unload_peak: usize,
 }
 
 pub struct Pickup {
@@ -542,6 +577,9 @@ pub enum Snd {
     Rescue,
     Crate,
     Quest,
+    Splash,
+    Step,
+    Bark,
 }
 
 pub enum Fx {
@@ -571,6 +609,7 @@ pub struct Stats {
     pub rescued: u64,
     pub crates: u64,
     pub quests: u64,
+    pub fish: u64,
 }
 
 // ───────────────────────────── rescues, supply drops, quests ─────────────────────────────
@@ -703,6 +742,10 @@ pub struct Game {
     pub crates: Vec<Crate>,
     pub crate_t: f32,
     pub quests: Vec<Quest>,
+    pub pet: Option<Pet>,
+    /// Fishing progress (0..1) per lake hole.
+    pub fishing: [f32; 4],
+    step_acc: f32,
 }
 
 
@@ -723,6 +766,10 @@ impl Game {
                 }
                 // keep pads / buildings clear
                 if PADS.iter().any(|pd| pd.pos.distance(p) < 80.0) {
+                    continue;
+                }
+                // nothing grows on the frozen lakes
+                if on_lake(p, 40.0) {
                     continue;
                 }
                 nodes.push(Node { kind, pos: p, hp: kind.hp(), regrow: 0.0, shake: 0.0, zone, pop: 0.0 });
@@ -789,6 +836,7 @@ impl Game {
                 coin_xfer: 0.0,
                 pad_xfer: 0.0,
                 hurt: 0.0,
+                unload_peak: 0,
             },
             hearth: Hearth { fuel: 18.0, xp: 0, level: 1 },
             grills: vec![Grill { pos: GRILL_POS[0], raw: 0, cooked: 0, cook_t: 0.0 }],
@@ -826,6 +874,9 @@ impl Game {
             crates: Vec::new(),
             crate_t: 60.0,
             quests: Vec::new(),
+            pet: None,
+            fishing: [0.0; 4],
+            step_acc: 0.0,
         }
     }
 
@@ -962,6 +1013,102 @@ impl Game {
         self.update_strangers(dt);
         self.update_crates(dt);
         self.update_quests(dt);
+        self.update_fishing(dt);
+        self.update_pet(dt);
+    }
+
+    fn update_fishing(&mut self, dt: f32) {
+        let room = self.player.stack.len() + self.inbound_player() < self.cap();
+        for i in 0..LAKES.len() {
+            let hp = hole_pos(i);
+            if !self.in_unlocked(hp) {
+                continue;
+            }
+            if room && self.player.pos.distance(hp) < 42.0 {
+                self.fishing[i] += dt / 1.0;
+                if self.fishing[i] >= 1.0 {
+                    self.fishing[i] = 0.0;
+                    let d = self.rng.dir();
+                    self.pickups.push(Pickup { pos: hp, z: 6.0, vz: 300.0, vel: d * 30.0, item: Item::Fish, delay: 0.35, age: 0.0 });
+                    self.stats.fish += 1;
+                    self.snd(Snd::Splash);
+                    self.fx.push(Fx::Puff(hp, Color::new(0.75, 0.9, 1.0, 1.0), 6));
+                }
+            } else {
+                self.fishing[i] = (self.fishing[i] - dt * 0.5).max(0.0);
+            }
+        }
+    }
+
+    fn update_pet(&mut self, dt: f32) {
+        let Some(mut pet) = self.pet.take() else { return };
+        let ppos = self.player.pos;
+        let room = self.player.stack.len() + self.inbound_player() < self.cap();
+        pet.bark_t -= dt;
+        pet.wag += dt * if pet.moving { 14.0 } else { 9.0 };
+        let speed = (self.speed() * 1.35).max(280.0);
+        // deliver what we carry
+        if let Some(it) = pet.carry {
+            pet.target = Some(ppos);
+            if pet.pos.distance(ppos) < 36.0 {
+                if room {
+                    self.player.stack.push(it);
+                    self.flyers.push(Flyer { item: Some(it), from: pet.pos, from_h: 8.0, to: FlyTo::Player, t: 0.0, dur: 0.25 });
+                    let fill = self.player.stack.len() as f32 / self.cap() as f32;
+                    self.snd(Snd::Pop(fill));
+                } else {
+                    // drop it at your feet for later
+                    self.pickups.push(Pickup { pos: pet.pos, z: 4.0, vz: 60.0, vel: Vec2::ZERO, item: it, delay: 2.0, age: 0.0 });
+                }
+                pet.carry = None;
+                pet.target = None;
+            }
+        } else if room {
+            // fetch the nearest loose item near you
+            let mut best: Option<(usize, f32)> = None;
+            for (i, pk) in self.pickups.iter().enumerate() {
+                if pk.delay > 0.0 || pk.z > 2.0 {
+                    continue;
+                }
+                let d = pk.pos.distance(ppos);
+                if d < 300.0 && d > 70.0 && best.is_none_or(|b| d < b.1) {
+                    best = Some((i, d));
+                }
+            }
+            match best {
+                Some((i, _)) => {
+                    let pk_pos = self.pickups[i].pos;
+                    pet.target = Some(pk_pos);
+                    if pet.pos.distance(pk_pos) < 18.0 {
+                        let pk = self.pickups.swap_remove(i);
+                        pet.carry = Some(pk.item);
+                        if pet.bark_t <= 0.0 {
+                            pet.bark_t = 6.0;
+                            self.snd(Snd::Bark);
+                            self.fx.push(Fx::Text(pet.pos + vec2(0.0, -34.0), "Woof!".into(), Color::new(1.0, 1.0, 1.0, 1.0)));
+                        }
+                    }
+                }
+                None => pet.target = None,
+            }
+        }
+        // move: towards the target, or heel beside the player
+        let goal = pet.target.unwrap_or(ppos + vec2(-28.0 * self.player.face, 12.0));
+        let d = goal - pet.pos;
+        let len = d.length();
+        let slack = if pet.target.is_some() { 4.0 } else { 18.0 };
+        pet.moving = len > slack;
+        if pet.moving {
+            let sp = if pet.target.is_some() { speed } else { (len * 4.0).min(speed) };
+            pet.pos += d / len * (sp * dt).min(len);
+            pet.walk_t += dt * 16.0;
+            if d.x.abs() > 1.0 {
+                pet.face = d.x.signum();
+            }
+        } else if (self.player.pos - pet.pos).x.abs() > 2.0 {
+            pet.face = (self.player.pos - pet.pos).x.signum();
+        }
+        self.pet = Some(pet);
     }
 
     fn random_wild_spot(&mut self, min_d: f32, max_d: f32) -> Option<Vec2> {
@@ -1284,6 +1431,11 @@ impl Game {
         p.lean = p.lean.clamp(-0.6, 0.6);
 
         if self.player.vel.length() > 5.0 {
+            self.step_acc += self.player.vel.length() * dt;
+            if self.step_acc > 40.0 {
+                self.step_acc = 0.0;
+                self.snd(Snd::Step);
+            }
             self.player.walk_t += dt * (6.0 + self.player.vel.length() / 25.0);
             if self.player.vel.x.abs() > 4.0 {
                 self.player.face = self.player.vel.x.signum();
@@ -1523,7 +1675,9 @@ impl Game {
     fn update_stations(&mut self, dt: f32) {
         let ppos = self.player.pos;
         let n = self.player.stack.len();
-        let rate = Self::xfer_rate(n);
+        let at_station = ppos.distance(HEARTH) < 100.0 || ppos.distance(COUNTER) < 80.0 || self.grills.iter().any(|g| ppos.distance(g.pos) < 72.0);
+        self.player.unload_peak = if at_station { self.player.unload_peak.max(n) } else { 0 };
+        let rate = Self::xfer_rate(self.player.unload_peak.max(n));
         let mut budget_used = false;
         self.player.xfer += dt * rate;
         let mut did = false;
@@ -1548,13 +1702,13 @@ impl Game {
                 continue;
             }
             budget_used = true;
-            while self.player.xfer >= 1.0 && self.grills[gi].raw < GRILL_RAW_CAP {
-                let Some((it, idx)) = Self::take_from_stack(&mut self.player.stack, |i| i == Item::Raw) else { break };
+            while self.player.xfer >= 1.0 {
+                let Some((it, idx)) = Self::take_from_stack(&mut self.player.stack, |i| i.grillable()) else { break };
                 self.player.xfer -= 1.0;
                 did = true;
                 let h = SHOULDER_H + (idx / stack_cols(n).max(1)) as f32 * ITEM_H;
                 self.flyers.push(Flyer { item: Some(it), from: ppos, from_h: h, to: FlyTo::At(gp, 22.0), t: 0.0, dur: 0.3 });
-                self.grills[gi].raw += 1;
+                self.grills[gi].raw += if it == Item::Fish { 2 } else { 1 };
                 self.snd(Snd::Drop);
             }
             let cap = self.cap();
@@ -1717,6 +1871,9 @@ impl Game {
             Effect::Tent(n) => self.tent_cap += n,
             Effect::Zone(z) => self.zones[z] = true,
             Effect::NewCamp => self.journey = true,
+            Effect::Pet => {
+                self.pet = Some(Pet { pos: PADS[i].pos, face: 1.0, walk_t: 0.0, moving: false, target: None, carry: None, bark_t: 1.0, wag: 0.0 });
+            }
         }
         if announce {
             self.tut.bought = true;
@@ -1736,6 +1893,7 @@ impl Game {
                 Effect::Tent(n) => format!("Room for {n} more residents"),
                 Effect::Zone(_) => "New land to explore!".into(),
                 Effect::NewCamp => "A colder land awaits...".into(),
+                Effect::Pet => "Your pup fetches loose items for you!".into(),
             };
             self.fx.push(Fx::Toast(format!("UNLOCKED: {}", def.label), sub));
         }
@@ -1756,9 +1914,9 @@ impl Game {
     fn update_grills(&mut self, dt: f32) {
         let ct = self.cook_time();
         for g in &mut self.grills {
-            if g.raw > 0 && g.cooked < GRILL_COOKED_CAP {
+            if g.raw > 0 {
                 g.cook_t += dt;
-                while g.cook_t >= ct && g.raw > 0 && g.cooked < GRILL_COOKED_CAP {
+                while g.cook_t >= ct && g.raw > 0 {
                     g.cook_t -= ct;
                     g.raw -= 1;
                     g.cooked += 1;
@@ -2375,7 +2533,7 @@ impl Game {
         s.push_str(&format!("residents {}\n", self.residents));
         s.push_str(&format!("time {}\n", self.time));
         s.push_str(&format!(
-            "stats {} {} {} {} {} {} {} {} {}\n",
+            "stats {} {} {} {} {} {} {} {} {} {}\n",
             self.stats.served,
             self.stats.logs,
             self.stats.meat,
@@ -2384,7 +2542,8 @@ impl Game {
             self.stats.boss_kills,
             self.stats.rescued,
             self.stats.crates,
-            self.stats.quests
+            self.stats.quests,
+            self.stats.fish
         ));
         for q in &self.quests {
             if q.done_t == 0.0 {
@@ -2451,6 +2610,7 @@ impl Game {
                     g.stats.rescued = num(7) as u64;
                     g.stats.crates = num(8) as u64;
                     g.stats.quests = num(9) as u64;
+                    g.stats.fish = num(10) as u64;
                 }
                 Some("quest") => {
                     let kind = QKind::ALL[(num(1) as usize).min(5)];
@@ -2642,14 +2802,14 @@ impl Bot {
             Goal::Counter => g.count(Item::Cooked) == 0,
             Goal::Coins => g.coin_pile == 0,
             Goal::Pad(i) => g.pad_done[i] || g.coins == 0,
-            Goal::Grill(i) => g.count(Item::Raw) == 0 && (g.grills[i].cooked == 0 || full),
+            Goal::Grill(i) => g.count(Item::Raw) + g.count(Item::Fish) == 0 && (g.grills[i].cooked == 0 || full),
             Goal::Chop | Goal::Hunt => full || (self.t > 25.0 && !g.player.stack.is_empty()),
         }
     }
 
     fn choose(&self, g: &Game) -> Goal {
         let logs = g.count(Item::Log) + g.count(Item::Coal);
-        let raw = g.count(Item::Raw);
+        let raw = g.count(Item::Raw) + g.count(Item::Fish);
         let cooked = g.count(Item::Cooked);
         let cap = g.cap();
         let fuel_frac = g.hearth.fuel / fuel_cap(g.hearth.level);
@@ -2886,6 +3046,61 @@ mod tests {
         }
         assert_eq!(g.counter_meat, 1000, "every cooked item lands on the table");
         assert!(g.player.stack.is_empty());
+    }
+
+    #[test]
+    fn ice_fishing_catches_fish_that_cook_double() {
+        let mut g = Game::new(31);
+        g.zones = [true; 6];
+        let hp = hole_pos(0);
+        g.player.pos = hp + vec2(10.0, 0.0);
+        for _ in 0..(30 * 4) {
+            g.player.pos = hp + vec2(10.0, 0.0);
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        let fish = g.count(Item::Fish);
+        assert!(fish >= 2, "standing at the hole lands fish (got {fish})");
+        // fish count double on the grill
+        g.player.stack = vec![Item::Fish; 3];
+        g.player.pos = g.grills[0].pos + vec2(50.0, 0.0);
+        for _ in 0..15 {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert!(g.grills[0].raw + g.grills[0].cooked >= 6 - 1);
+    }
+
+    #[test]
+    fn husky_fetches_loose_items() {
+        let mut g = Game::new(32);
+        g.complete_pad(pad_index("husky").unwrap(), false);
+        assert!(g.pet.is_some());
+        let p = g.player.pos;
+        for k in 0..5 {
+            g.pickups.push(Pickup { pos: p + vec2(150.0 + k as f32 * 10.0, 40.0), z: 0.0, vz: 0.0, vel: Vec2::ZERO, item: Item::Log, delay: 0.0, age: 0.0 });
+        }
+        for _ in 0..(30 * 8) {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert_eq!(g.count(Item::Log), 5, "pup brought every log");
+        assert!(Game::load(&g.to_save(), 32).unwrap().pet.is_some(), "pup survives save/load");
+    }
+
+    #[test]
+    fn grills_have_no_maximum() {
+        let mut g = Game::new(33);
+        g.pack_lv = 5;
+        g.player.stack = vec![Item::Raw; 500];
+        g.player.pos = g.grills[0].pos + vec2(50.0, 0.0);
+        for _ in 0..(30 * 2) {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert_eq!(g.count(Item::Raw), 0, "grill takes everything");
+    }
+
+    #[test]
+    fn lakes_are_clear_of_trees_and_rocks() {
+        let g = Game::new(20261128);
+        assert!(g.nodes.iter().all(|n| !on_lake(n.pos, 20.0)));
     }
 
     #[test]

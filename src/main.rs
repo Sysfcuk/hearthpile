@@ -227,6 +227,8 @@ async fn main() {
     let mut bot = Bot::default();
     let mut screen = Screen::Title;
     let mut stick = Stick::new();
+    // show the "drag to move" hand until the player first moves in a young game
+    let mut moved_once = game.time > 30.0;
     let mut menu = false;
     let mut confirm_reset = 0.0f32;
     let mut save_t = 0.0;
@@ -338,6 +340,9 @@ async fn main() {
                     }
                 }
                 let modal = welcome.is_some();
+                if stick.active || dir != Vec2::ZERO {
+                    moved_once = true;
+                }
                 let sv = stick.update(if modal { None } else { stick_press }, ptr.down, !menu && !modal, dt, u);
                 if sv != Vec2::ZERO {
                     dir = sv;
@@ -389,6 +394,9 @@ async fn main() {
                 renderer.draw_weather(&game);
                 renderer.draw_hud(&game, !menu && welcome.is_none());
                 renderer.draw_joystick(stick.vis_origin, stick.vis_knob, stick.alpha, stick.active);
+                if !moved_once && !menu && welcome.is_none() {
+                    renderer.draw_move_hint(Stick::rest(screen_width(), screen_height(), u));
+                }
 
                 // gear button
                 pill(gear.x, gear.y, gear.w, gear.h);

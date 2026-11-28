@@ -136,8 +136,6 @@ enum Decor {
     Banner(Color),
 }
 
-/// Frozen lakes: (centre, rx, ry).
-const LAKES: [(f32, f32, f32, f32); 4] = [(-330.0, 930.0, 230.0, 110.0), (360.0, 1080.0, 160.0, 80.0), (320.0, -1180.0, 190.0, 90.0), (-1250.0, 260.0, 150.0, 75.0)];
 
 fn camp_decor() -> Vec<(Vec2, Decor, u8)> {
     vec![
@@ -918,6 +916,12 @@ impl Renderer {
                 art::ice_lake(sp, s, rx, ry, t);
             }
         }
+        for i in 0..LAKES.len() {
+            let sp = self.w2s(hole_pos(i));
+            if self.on_screen(sp, 60.0 * s) {
+                art::fishing_hole(sp, s, t + i as f32, g.fishing[i]);
+            }
+        }
         // frozen strangers glow on the snow, crates get a landing marker
         for st in &g.strangers {
             if st.state == StrState::Frozen {
@@ -1009,6 +1013,7 @@ impl Renderer {
             Decor(usize),
             Stranger(usize),
             Crate(usize),
+            Pet,
         }
         let mut list: Vec<(f32, D)> = Vec::with_capacity(400);
         let vis = |r: &Renderer, p: Vec2, m: f32| r.on_screen(r.w2s(p), m * s);
@@ -1073,6 +1078,9 @@ impl Renderer {
             if vis(self, c.pos, 400.0) {
                 list.push((c.pos.y, D::Crate(i)));
             }
+        }
+        if let Some(pet) = &g.pet {
+            list.push((pet.pos.y, D::Pet));
         }
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
 
@@ -1193,11 +1201,12 @@ impl Renderer {
                     let gr = &g.grills[i];
                     let sp = self.w2s(gr.pos);
                     if gr.raw > 4 {
-                        art::item_pile(Some(Item::Raw), sp + vec2(-50.0, 6.0) * s, s, gr.raw - 4, 2, 30);
+                        let n = gr.raw - 4;
+                        art::item_pile(Some(Item::Raw), sp + vec2(-50.0, 6.0) * s, s, n, (2 + n / 50).min(4), 100);
                     }
                     art::grill(sp, s, gr.raw, gr.raw > 0, t);
                     if gr.cooked > 0 {
-                        art::item_pile(Some(Item::Cooked), sp + vec2(52.0, 8.0) * s, s, gr.cooked, 2, 40);
+                        art::item_pile(Some(Item::Cooked), sp + vec2(52.0, 8.0) * s, s, gr.cooked, (2 + gr.cooked / 50).min(4), 100);
                     }
                 }
                 D::Counter => {
@@ -1228,6 +1237,12 @@ impl Renderer {
                     let sp = self.w2s(tent_pos(i));
                     let cols = [Color::new(0.85, 0.45, 0.30, 1.0), Color::new(0.35, 0.55, 0.75, 1.0), Color::new(0.80, 0.70, 0.35, 1.0), Color::new(0.55, 0.65, 0.40, 1.0)];
                     art::tent(sp, s, cols[i % 4], (i as u32) * 3 < g.residents, t);
+                }
+                D::Pet => {
+                    if let Some(pet) = &g.pet {
+                        let sp = self.w2s(pet.pos);
+                        art::husky(sp, s, pet.face, pet.walk_t, pet.moving, pet.wag, pet.carry);
+                    }
                 }
                 D::Decor(i) => {
                     let (p, kind, _) = self.decor[i];
@@ -1476,6 +1491,26 @@ impl Renderer {
         }
         gfx::flush_glows();
 
+        // ice fishing holes: label and catch progress
+        for i in 0..LAKES.len() {
+            let hp = hole_pos(i);
+            if !g.in_unlocked(hp) {
+                continue;
+            }
+            let sp = self.w2s(hp);
+            if !self.on_screen(sp, 40.0) {
+                continue;
+            }
+            let bp = sp + vec2(0.0, -48.0 * s);
+            if g.fishing[i] > 0.0 {
+                gfx::arc(bp, 13.0 * s, 4.0 * s, -90.0, 360.0, Color::new(0.1, 0.15, 0.3, 0.6));
+                gfx::arc(bp, 13.0 * s, 4.0 * s, -90.0, 360.0 * g.fishing[i], Color::new(0.55, 0.85, 1.0, 1.0));
+                art::item(Item::Fish, bp, s * 0.55, 0.0);
+            } else {
+                self.text("Ice fishing", sp.x, bp.y, 12.0 * ts, Color::new(0.85, 0.95, 1.0, 1.0), 0.5, true);
+            }
+        }
+
         // markers at the screen edge for things worth walking to
         let mut marks: Vec<(Vec2, bool)> = Vec::new();
         for st in &g.strangers {
@@ -1573,7 +1608,7 @@ impl Renderer {
         }
         // pile counts
         for gr in &g.grills {
-            if gr.cooked > 40 {
+            if gr.cooked > 100 {
                 let sp = self.w2s(gr.pos);
                 self.text(&fmt_num(gr.cooked as u64), sp.x + 52.0 * s, sp.y + 20.0 * s, 13.0 * ts, WHITE, 0.5, true);
             }
@@ -1850,6 +1885,22 @@ impl Renderer {
     }
 
     /// Semi-transparent joystick: frosted base, rim, direction glow and a glossy knob.
+    /// Ad-style hint: a hand drags around the joystick until the player first moves.
+    pub fn draw_move_hint(&self, origin: Vec2) {
+        let u = self.u;
+        let t = self.t;
+        let cyc = (t * 0.6).fract();
+        let press = if cyc < 0.15 { cyc / 0.15 } else if cyc > 0.85 { (1.0 - cyc) / 0.15 } else { 1.0 };
+        let ang = t * 2.2;
+        let r = 38.0 * u * press;
+        let p = origin + vec2(ang.cos(), ang.sin() * 0.8) * r;
+        gfx::ball(origin + vec2(ang.cos(), ang.sin() * 0.8) * r * 0.9, 22.0 * u, 22.0 * u, Color::new(1.0, 1.0, 1.0, 0.25 * press));
+        art::hand(p + vec2(6.0 * u, 4.0 * u), 34.0 * u, press);
+        let w = self.text_width("Drag to move", 16.0 * u) + 26.0 * u;
+        gfx::rrect(origin.x - w / 2.0, origin.y - 92.0 * u, w, 30.0 * u, 15.0 * u, Color::new(0.16, 0.24, 0.48, 0.9), Color::new(0.07, 0.11, 0.26, 0.9));
+        self.text("Drag to move", origin.x, origin.y - 77.0 * u, 16.0 * u, WHITE, 0.5, false);
+    }
+
     pub fn draw_joystick(&self, origin: Vec2, knob: Vec2, alpha: f32, active: bool) {
         if alpha < 0.01 {
             return;

@@ -339,7 +339,11 @@ pub struct Sfx {
     rescue: Sound,
     crate_snd: Sound,
     quest: Sound,
-    last: [f64; 20],
+    splash: Sound,
+    steps: Vec<Sound>,
+    step_i: usize,
+    bark: Sound,
+    last: [f64; 24],
     pub muted: bool,
 }
 
@@ -434,6 +438,27 @@ impl Sfx {
         for f in [523.25, 659.25, 783.99] {
             tone(&mut quest, 0.3, 0.55, f, f, 0.12, 1, 2.5);
         }
+        // splash: noisy burst + falling droplet blips
+        let mut splash = buf(0.5);
+        noise(&mut splash, 0.0, 0.25, 0.45, 0.25, 6.0, 81);
+        for (i, f) in [1400.0, 1900.0, 1200.0].iter().enumerate() {
+            tone(&mut splash, 0.08 + i as f32 * 0.07, 0.08, *f, *f * 0.6, 0.12, 0, 8.0);
+        }
+        // footsteps: short crunchy filtered noise, three variants
+        let mut steps = Vec::new();
+        for k in 0..3u32 {
+            let mut st = buf(0.09);
+            noise(&mut st, 0.0, 0.07, 0.35, 0.35 + k as f32 * 0.08, 7.0, 101 + k * 7);
+            noise(&mut st, 0.015, 0.05, 0.25, 0.7, 9.0, 131 + k * 11);
+            steps.push(snd(st).await);
+        }
+        // bark: two quick formant yips
+        let mut bark = buf(0.4);
+        for (i, f0) in [520.0f32, 600.0].iter().enumerate() {
+            tone(&mut bark, i as f32 * 0.16, 0.11, *f0, *f0 * 0.7, 0.35, 2, 6.0);
+            tone(&mut bark, i as f32 * 0.16, 0.11, *f0 * 2.0, *f0 * 1.3, 0.15, 0, 7.0);
+            noise(&mut bark, i as f32 * 0.16, 0.05, 0.12, 0.4, 8.0, 7 + i as u32);
+        }
         let mut roar = buf(0.9);
         noise(&mut roar, 0.0, 0.9, 0.5, 0.06, 2.5, 41);
         tone(&mut roar, 0.0, 0.85, 95.0, 60.0, 0.45, 2, 2.0);
@@ -480,7 +505,11 @@ impl Sfx {
             rescue: snd(rescue).await,
             crate_snd: snd(crate_snd).await,
             quest: snd(quest).await,
-            last: [0.0; 20],
+            splash: snd(splash).await,
+            steps,
+            step_i: 0,
+            bark: snd(bark).await,
+            last: [0.0; 24],
             muted: false,
         }
     }
@@ -523,6 +552,9 @@ impl Sfx {
             Snd::Rescue => (14, 0.3, 0.7),
             Snd::Crate => (15, 0.3, 0.7),
             Snd::Quest => (16, 0.3, 0.65),
+            Snd::Splash => (17, 0.2, 0.55),
+            Snd::Step => (18, 0.09, 0.22),
+            Snd::Bark => (19, 0.3, 0.5),
         };
         if now - self.last[slot] < gap {
             return;
@@ -546,6 +578,12 @@ impl Sfx {
             Snd::Rescue => &self.rescue,
             Snd::Crate => &self.crate_snd,
             Snd::Quest => &self.quest,
+            Snd::Splash => &self.splash,
+            Snd::Step => {
+                self.step_i = (self.step_i + 1) % self.steps.len();
+                &self.steps[self.step_i]
+            }
+            Snd::Bark => &self.bark,
         };
         play_sound(sound, PlaySoundParams { looped: false, volume: vol });
     }

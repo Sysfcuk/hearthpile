@@ -149,6 +149,16 @@ pub fn item(it: Item, o: Vec2, s: f32, rot: f32) {
                 }
             }
         }
+        Item::Fish => {
+            // tail
+            let t0 = rp(9.0, 0.0);
+            gfx::tri3(t0, rp(15.0, -5.0), rp(15.0, 5.0), rgb(0.45, 0.62, 0.80), rgb(0.62, 0.80, 0.95), rgb(0.40, 0.55, 0.75));
+            gfx::ball_rot(rp(-1.0, 0.0), 11.0 * s, 5.6 * s, rot, rgb(0.62, 0.78, 0.92));
+            gfx::disc_rot(rp(-1.0, 1.8), 8.5 * s, 2.2 * s, rot, alpha(rgb(0.95, 0.97, 1.0), 0.8));
+            gfx::disc_rot(rp(-2.0, -2.4), 6.0 * s, 1.2 * s, rot, alpha(rgb(0.35, 0.55, 0.85), 0.8));
+            gfx::disc(rp(-7.5, -1.0), 1.3 * s, 1.3 * s, INK);
+            gfx::disc(rp(-7.8, -1.4), 0.45 * s, 0.45 * s, WHITE);
+        }
         Item::Coal => {
             gfx::poly_g(o, 6, 7.5 * s, 6.5 * s, rot.to_degrees() * 3.0, rgb(0.22, 0.22, 0.27), rgb(0.07, 0.07, 0.09));
             gfx::poly(o + vec2(-2.0, -2.0) * s, 4, 2.6 * s, 30.0, rgb(0.45, 0.48, 0.58));
@@ -848,6 +858,15 @@ pub fn icon(kind: Icon, c: Vec2, r: f32, t: f32) {
             tri3(o, s, (-11.0, 8.0), (11.0, 8.0), (0.0, -10.0), rgb(0.7, 0.35, 0.22), rgb(0.95, 0.55, 0.38), rgb(0.95, 0.55, 0.38));
             tri(o, s, (-3.0, 8.0), (3.0, 8.0), (0.0, -1.0), rgb(1.0, 0.85, 0.45));
         }
+        Icon::Pet => {
+            ball(o, s, 0.0, 2.0, 9.0, 7.5, rgb(0.62, 0.66, 0.74));
+            ball(o, s, 0.0, 4.0, 5.5, 4.5, WHITE);
+            tri(o, s, (-8.0, -2.0), (-3.0, -4.0), (-7.0, -11.0), rgb(0.45, 0.48, 0.56));
+            tri(o, s, (8.0, -2.0), (3.0, -4.0), (7.0, -11.0), rgb(0.45, 0.48, 0.56));
+            circ(o, s, -3.5, 0.5, 1.3, rgb(0.3, 0.6, 1.0));
+            circ(o, s, 3.5, 0.5, 1.3, rgb(0.3, 0.6, 1.0));
+            ball(o, s, 0.0, 4.0, 1.8, 1.4, INK);
+        }
         Icon::Journey => {
             // snowy mountains with a north arrow
             tri3(o, s, (-12.0, 9.0), (2.0, 9.0), (-5.0, -6.0), rgb(0.45, 0.55, 0.72), rgb(0.35, 0.45, 0.62), rgb(0.85, 0.92, 1.0));
@@ -1047,4 +1066,73 @@ pub fn ice_lake(o: Vec2, s: f32, rx: f32, ry: f32, t: f32) {
     line(o, s, -rx * 0.3, -ry * 0.1, rx * 0.05, ry * 0.2, 0.8, Color::new(1.0, 1.0, 1.0, 0.5));
     line(o, s, rx * 0.05, ry * 0.2, rx * 0.25, ry * 0.05, 0.8, Color::new(1.0, 1.0, 1.0, 0.5));
     gfx::ell_ring(o, rx * s, ry * s, 2.0 * s, Color::new(0.92, 0.97, 1.0, 0.8));
+}
+
+
+/// Husky pup. `carry` is drawn in its mouth.
+pub fn husky(o: Vec2, s: f32, face: f32, walk_t: f32, moving: bool, wag: f32, carry: Option<Item>) {
+    let f = face;
+    let hop = if moving { -(walk_t * 0.5).sin().abs() * 3.0 } else { 0.0 };
+    shadow(o, s, 14.0, 4.5);
+    let o2 = vec2(o.x, o.y + hop * s);
+    let fur = rgb(0.58, 0.62, 0.70);
+    let dark = rgb(0.38, 0.41, 0.49);
+    let belly = rgb(0.97, 0.97, 1.0);
+    let leg = |ph: f32| if moving { (walk_t + ph).sin() * 2.5 } else { 0.0 };
+    for (kx, ph) in [(-8.0, 0.0), (-4.0, 3.1), (5.0, 1.5), (9.0, 4.6)] {
+        let l = leg(ph);
+        rectv(o, s, kx * f - 1.6, -7.0 + l.min(0.0), 3.2, 7.0, belly, rgb(0.85, 0.86, 0.9));
+    }
+    // curled tail, wagging
+    let w = wag.sin() * 18.0;
+    ball_rot(o2, s, -12.0 * f, -16.0, 6.0, 3.6, (-40.0 + w) * f, dark);
+    ball_rot(o2, s, -13.5 * f, -17.5, 3.2, 2.2, (-40.0 + w) * f, belly);
+    ball(o2, s, 0.0, -11.0, 13.0, 7.0, fur);
+    ball(o2, s, 1.0 * f, -8.5, 9.0, 3.6, belly);
+    // head
+    ball(o2, s, 11.0 * f, -17.0, 7.5, 7.0, fur);
+    ball(o2, s, 13.0 * f, -14.5, 5.5, 4.0, belly);
+    tri(o2, s, (7.0 * f, -21.0), (10.5 * f, -22.0), (8.0 * f, -29.0), dark);
+    tri(o2, s, (12.5 * f, -22.0), (16.0 * f, -21.0), (14.5 * f, -29.0), dark);
+    tri(o2, s, (8.5 * f, -22.0), (10.0 * f, -22.5), (8.8 * f, -26.5), rgb(1.0, 0.75, 0.8));
+    circ(o2, s, 13.0 * f, -18.5, 1.4, rgb(0.25, 0.55, 1.0));
+    circ(o2, s, 12.7 * f, -19.0, 0.5, WHITE);
+    ball(o2, s, 18.0 * f, -15.5, 1.8, 1.5, INK);
+    if let Some(it) = carry {
+        item(it, at(o2, s, 17.0 * f, -12.0), s * 0.7, 0.2 * f);
+    } else if !moving {
+        // tongue out
+        ell(o2, s, 15.5 * f, -12.0, 1.6, 2.4, rgb(1.0, 0.45, 0.55));
+    }
+}
+
+/// Ice-fishing hole with a little rod and bobbing float.
+pub fn fishing_hole(o: Vec2, s: f32, t: f32, progress: f32) {
+    gfx::soft(o, 34.0 * s, 14.0 * s, Color::new(0.85, 0.93, 1.0, 0.9));
+    gfx::disc(o, 22.0 * s, 10.0 * s, rgb(0.92, 0.97, 1.0));
+    gfx::poly_g(o, 24, 17.0 * s, 7.5 * s, 0.0, rgb(0.05, 0.18, 0.32), rgb(0.12, 0.32, 0.50));
+    let rip = (t * 1.5).fract();
+    gfx::ell_ring(o, (5.0 + rip * 11.0) * s, (2.2 + rip * 5.0) * s, 1.0 * s, Color::new(0.7, 0.9, 1.0, 0.6 * (1.0 - rip)));
+    // rod on a stand
+    rect(o, s, 20.0, -14.0, 2.5, 14.0, BARK);
+    line(o, s, 21.0, -14.0, 2.0, -32.0, 1.2, BARK_LIGHT);
+    let bob = (t * 3.0).sin() * 1.2 - progress * 3.0 * (t * 20.0).sin().abs();
+    line(o, s, 2.0, -32.0, 1.0, -2.0 + bob, 0.5, Color::new(1.0, 1.0, 1.0, 0.7));
+    ball(o, s, 1.0, -1.5 + bob, 2.0, 2.0, rgb(1.0, 0.3, 0.25));
+    // spare fish on the ice
+    item(Item::Fish, at(o, s, -24.0, 6.0), s * 0.8, 0.4);
+}
+
+/// Pointing hand for the "drag to move" hint.
+pub fn hand(o: Vec2, r: f32, press: f32) {
+    let s = r / 10.0;
+    let skin = rgb(1.0, 0.86, 0.74);
+    let k = 1.0 - press * 0.12;
+    gfx::soft(o + vec2(2.0, 14.0) * s, 9.0 * s, 4.0 * s, Color::new(0.0, 0.0, 0.1, 0.25 * (1.0 - press)));
+    gfx::rrect(o.x - 1.8 * s * k, o.y - 1.0 * s, 3.6 * s * k, 9.0 * s, 1.8 * s, skin, darken(skin, 0.9));
+    gfx::ball(o + vec2(0.5, 9.5) * s * k, 6.5 * s * k, 5.5 * s * k, skin);
+    for (x, y) in [(3.2, 7.0), (5.6, 8.0), (7.4, 9.5)] {
+        gfx::ball(o + vec2(x, y) * s * k, 1.9 * s, 2.4 * s, darken(skin, 0.95));
+    }
+    gfx::rrect(o.x - 1.9 * s * k, o.y - 1.0 * s, 3.8 * s * k, 2.6 * s, 1.5 * s, rgb(1.0, 0.92, 0.88), rgb(1.0, 0.9, 0.85));
 }

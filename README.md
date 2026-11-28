@@ -24,6 +24,9 @@ Other features:
   edge). Stand by them to thaw them, then lead the conga line home for a reward.
 * **Supply drops:** crates parachute in with a beacon. Get there before they disappear.
 * **Quests:** three rotating goals with coin rewards.
+* **Ice fishing:** stand at the holes on the frozen lakes. Fish count double on the grill.
+* **Husky pup:** an unlock that heels beside you and fetches loose items into your stack.
+* No caps on the grills or the cooked-meat table: build a meat mountain.
 * The camp grows lanterns, banners, barrels and snowmen as the hearth levels up. Shadows follow
   the sun, the aurora comes out at night, and boots and axes change look as you upgrade them.
 
