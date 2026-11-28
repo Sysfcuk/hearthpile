@@ -130,6 +130,8 @@ pub fn tent_pos(i: usize) -> Vec2 {
 }
 
 pub const PLAYER_R: f32 = 14.0;
+/// Radius of Frostjaw's ground slam.
+pub const SLAM_R: f32 = 190.0;
 pub const PAD_HALF: f32 = 34.0;
 
 // ───────────────────────────── balance tables ─────────────────────────────
@@ -203,6 +205,14 @@ impl Beast {
             Beast::Boss => 62.0,
         }
     }
+    /// Reach of a swipe (beyond body radius + player radius).
+    pub fn reach(self) -> f32 {
+        match self {
+            Beast::Boss => 34.0,
+            Beast::Bear => 22.0,
+            _ => 16.0,
+        }
+    }
     /// How many items a swipe knocks off your stack.
     pub fn swipe(self) -> usize {
         match self {
@@ -228,6 +238,12 @@ pub struct Animal {
     pub area: Rect,
     pub respawn: f32,
     pub walk_t: f32,
+    /// Telegraphed attack: time left in the wind-up (0 = idle).
+    pub windup: f32,
+    pub windup_max: f32,
+    /// 0 = swipe, 1 = ground slam (boss only).
+    pub attack: u8,
+    pub slam_cd: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -307,6 +323,7 @@ pub enum Effect {
     Worker(WKind),
     Tent(u32),
     Zone(usize),
+    NewCamp,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -321,6 +338,7 @@ pub enum Icon {
     Miner,
     Tent,
     Zone,
+    Journey,
 }
 
 pub struct PadDef {
@@ -384,7 +402,21 @@ pub const PADS: &[PadDef] = &[
     pad!("tent4", "Snow Town", Tent, TENT_PAD.0, TENT_PAD.1, 15000, &["tent3"], 7, Effect::Tent(15)),
     pad!("zone5", "Frostjaw's Den", Zone, 740.0, -1100.0, 20000, &["zone4"], 8, Effect::Zone(5)),
     pad!("pack6", "Ridiculous Pack", Pack, PACK_PAD.0, PACK_PAD.1, 40000, &["pack5"], 9, Effect::Pack(6)),
+    pad!("journey", "Journey North", Journey, 0.0, -230.0, 30000, &[], 10, Effect::NewCamp),
 ];
+
+pub fn roman(n: u32) -> String {
+    let table = [(10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")];
+    let mut n = n;
+    let mut out = String::new();
+    for (v, sym) in table {
+        while n >= v {
+            out.push_str(sym);
+            n -= v;
+        }
+    }
+    out
+}
 
 pub fn pad_index(id: &str) -> Option<usize> {
     PADS.iter().position(|p| p.id == id)
@@ -577,6 +609,10 @@ pub struct Game {
     pub blizzard: Blizzard,
     pub tut: Tutorial,
     pub thaw: bool,
+    /// Prestige: how many camps came before this one.
+    pub camp: u32,
+    /// Set when the Journey North pad completes; main starts a new camp.
+    pub journey: bool,
     pub cold: bool,
     pub sounds: Vec<Snd>,
     pub fx: Vec<Fx>,
@@ -631,6 +667,10 @@ impl Game {
                     area,
                     respawn: 0.0,
                     walk_t: rng.range(0.0, 10.0),
+                    windup: 0.0,
+                    windup_max: 1.0,
+                    attack: 0,
+                    slam_cd: 4.0,
                 });
             }
         };
@@ -690,6 +730,8 @@ impl Game {
             blizzard: Blizzard { timer: 200.0, active: 0.0, warned: false },
             tut: Tutorial { fed_hearth: false, cooked: false, served: false, got_coins: false, bought: false },
             thaw: false,
+            camp: 0,
+            journey: false,
             cold: false,
             sounds: Vec::new(),
             fx: Vec::new(),
@@ -710,7 +752,66 @@ impl Game {
         1.1 / (1.0 + 0.15 * (self.hearth.level as f32 - 1.0))
     }
     pub fn price(&self) -> u64 {
-        price(self.hearth.level)
+        price(self.hearth.level) * (2 + self.camp as u64) / 2
+    }
+    /// Pad cost (Journey North gets pricier every camp).
+    pub fn pad_cost(&self, i: usize) -> u64 {
+        if PADS[i].effect == Effect::NewCamp { PADS[i].cost * (1 + self.camp as u64) } else { PADS[i].cost }
+    }
+    /// Approximate idle income per second while the player is away.
+    pub fn offline_rate(&self) -> f64 {
+        let p = self.price() as f64;
+        let rent = self.residents as f64 * (p / 2.0).max(1.0) / 10.0;
+        let mut work = 0.0;
+        for w in &self.workers {
+            work += match w.kind {
+                WKind::Runner => 0.35,
+                WKind::Hunter => 0.15,
+                _ => 0.04,
+            };
+        }
+        // a modest fraction of active play, so coming back feels like a gift, not a skip
+        (rent + work * p) * 0.08
+    }
+    /// A brand-new game in the same world, `camp` generations in.
+    pub fn new_camp(seed: u64, camp: u32) -> Game {
+        let mut g = Game::new(seed);
+        g.camp = camp;
+        // permanent perk: start with a bigger pack each journey
+        g.pack_lv = (camp as usize).min(3);
+        for id in ["pack1", "pack2", "pack3"].iter().take(g.pack_lv) {
+            if let Some(i) = pad_index(id) {
+                g.pad_done[i] = true;
+                g.pad_paid[i] = PADS[i].cost;
+            }
+        }
+        g
+    }
+    /// Opening scene for a fresh game: the fire is low and people are already freezing.
+    pub fn with_intro(mut self) -> Game {
+        self.hearth.fuel = 10.0;
+        for k in 0..3 {
+            let coat = self.rng.int(6) as u8;
+            self.survivors.push(Survivor {
+                pos: QUEUE0 + vec2(k as f32 * 34.0, 0.0),
+                target: QUEUE0 + vec2(k as f32 * 34.0, 0.0),
+                state: SState::Queue,
+                want: 1,
+                got: 0,
+                warmth: 0.35,
+                coat,
+                t: 0.0,
+                walk_t: 0.0,
+                face: -1.0,
+                gone: false,
+                frozen_once: false,
+            });
+        }
+        self.spawn_t = 12.0;
+        let title = if self.camp == 0 { "THE FIRE IS DYING".to_string() } else { format!("CAMP {}", roman(self.camp + 1)) };
+        let sub = if self.camp == 0 { "Chop wood and save the freezing survivors!".to_string() } else { format!("Colder land - meat sells for x{:.1}", (2 + self.camp) as f32 / 2.0) };
+        self.fx.push(Fx::Toast(title, sub));
+        self
     }
     pub fn xp_need(&self) -> Option<u64> {
         if self.hearth.level >= MAX_LEVEL { None } else { Some(XP_NEED[self.hearth.level as usize - 1]) }
@@ -725,6 +826,9 @@ impl Game {
         self.flyers.iter().filter(|f| f.to == FlyTo::Worker(w) && f.item.is_some()).count()
     }
     pub fn pad_visible(&self, i: usize) -> bool {
+        if PADS[i].effect == Effect::NewCamp && !self.thaw {
+            return false;
+        }
         !self.pad_done[i] && PADS[i].req.iter().all(|r| pad_index(r).map(|j| self.pad_done[j]).unwrap_or(true))
     }
     pub fn pad_ready(&self, i: usize) -> bool {
@@ -929,6 +1033,7 @@ impl Game {
         let dead = a.hp <= 0.0;
         if dead {
             a.alive = false;
+            a.windup = 0.0;
             a.respawn = match kind {
                 Beast::Boss => 240.0,
                 Beast::Bear => 30.0,
@@ -1186,9 +1291,9 @@ impl Game {
         if self.coins == 0 {
             return;
         }
-        let remaining = PADS[i].cost - self.pad_paid[i];
+        let remaining = self.pad_cost(i) - self.pad_paid[i];
         // drain the whole cost in about 1.6 seconds, minimum 20/s
-        let rate = (PADS[i].cost as f32 / 1.6).max(20.0);
+        let rate = (self.pad_cost(i) as f32 / 1.6).max(20.0);
         self.player.pad_xfer += dt * rate;
         let pay = (self.player.pad_xfer as u64).min(remaining).min(self.coins);
         if pay == 0 {
@@ -1201,14 +1306,14 @@ impl Game {
             self.flyers.push(Flyer { item: None, from: ppos, from_h: 40.0, to: FlyTo::At(PADS[i].pos, 0.0), t: 0.0, dur: 0.3 });
         }
         self.snd(Snd::Pay);
-        if self.pad_paid[i] >= PADS[i].cost {
+        if self.pad_paid[i] >= self.pad_cost(i) {
             self.complete_pad(i, true);
         }
     }
 
     pub fn complete_pad(&mut self, i: usize, announce: bool) {
         self.pad_done[i] = true;
-        self.pad_paid[i] = PADS[i].cost;
+        self.pad_paid[i] = self.pad_cost(i);
         let def = &PADS[i];
         match def.effect {
             Effect::Pack(l) => self.pack_lv = self.pack_lv.max(l),
@@ -1243,6 +1348,7 @@ impl Game {
             }
             Effect::Tent(n) => self.tent_cap += n,
             Effect::Zone(z) => self.zones[z] = true,
+            Effect::NewCamp => self.journey = true,
         }
         if announce {
             self.tut.bought = true;
@@ -1261,6 +1367,7 @@ impl Game {
                 Effect::Worker(WKind::Miner) => "A miner brings coal to the hearth".into(),
                 Effect::Tent(n) => format!("Room for {n} more residents"),
                 Effect::Zone(_) => "New land to explore!".into(),
+                Effect::NewCamp => "A colder land awaits...".into(),
             };
             self.fx.push(Fx::Toast(format!("UNLOCKED: {}", def.label), sub));
         }
@@ -1269,7 +1376,8 @@ impl Game {
     fn update_hearth(&mut self, dt: f32) {
         let mul = if self.blizzard.active > 0.0 { 3.0 } else { 1.0 };
         let was = self.hearth.fuel > 0.0;
-        self.hearth.fuel = (self.hearth.fuel - burn_rate(self.hearth.level) * mul * dt).max(0.0);
+        let colder = 1.0 + 0.12 * self.camp as f32;
+        self.hearth.fuel = (self.hearth.fuel - burn_rate(self.hearth.level) * mul * colder * dt).max(0.0);
         self.cold = self.hearth.fuel <= 0.0;
         if was && self.cold {
             self.fx.push(Fx::Toast("THE HEARTH WENT OUT!".into(), "Survivors are freezing - bring logs!".into()));
@@ -1437,7 +1545,8 @@ impl Game {
     fn update_animals(&mut self, dt: f32) {
         let ppos = self.player.pos;
         let player_in = self.in_unlocked(ppos);
-        let mut swipes: Vec<(usize, Beast)> = Vec::new();
+        let mut swipes: Vec<(usize, Beast, u8, Vec2)> = Vec::new();
+        let mut snds: Vec<Snd> = Vec::new();
         for i in 0..self.animals.len() {
             let a = &mut self.animals[i];
             a.flash = (a.flash - dt * 5.0).max(0.0);
@@ -1477,7 +1586,13 @@ impl Game {
                     }
                 }
             }
-            a.vel += (desired - a.vel) * (1.0 - (-4.0 * dt).exp());
+            if a.windup > 0.0 {
+                desired = Vec2::ZERO;
+                if to_p.x.abs() > 2.0 {
+                    a.face = to_p.x.signum();
+                }
+            }
+            a.vel += (desired - a.vel) * (1.0 - (-if a.windup > 0.0 { 12.0 } else { 4.0 } * dt).exp());
             let mut np = a.pos + a.vel * dt;
             // stay in area (and out of camp center)
             let ar = a.area;
@@ -1493,16 +1608,57 @@ impl Game {
                     a.face = a.vel.x.signum();
                 }
             }
-            // swipe player
+            // telegraphed attacks: wind up (a warning zone appears), then strike
             a.swipe_cd -= dt;
+            a.slam_cd -= dt;
             let k = a.kind.swipe();
-            if k > 0 && player_in && dist < a.kind.radius() + PLAYER_R + 10.0 && a.swipe_cd <= 0.0 {
-                a.swipe_cd = if a.kind == Beast::Boss { 2.2 } else { 2.6 };
-                a.swipe_anim = 1.0;
-                swipes.push((k, a.kind));
+            if a.windup > 0.0 {
+                a.windup -= dt;
+                if a.windup <= 0.0 {
+                    a.windup = 0.0;
+                    a.swipe_anim = 1.0;
+                    let r = if a.attack == 1 { SLAM_R } else { a.kind.radius() + PLAYER_R + a.kind.reach() };
+                    let hit = player_in && dist < r;
+                    let amount = if a.attack == 1 { k * 2 } else { k };
+                    swipes.push((if hit { amount } else { 0 }, a.kind, a.attack, a.pos));
+                }
+            } else if k > 0 && player_in {
+                if a.kind == Beast::Boss && a.slam_cd <= 0.0 && dist < SLAM_R * 0.9 {
+                    a.attack = 1;
+                    a.windup_max = 1.3;
+                    a.windup = a.windup_max;
+                    a.slam_cd = 7.0;
+                    a.swipe_cd = a.swipe_cd.max(1.5);
+                    snds.push(Snd::Roar);
+                } else if dist < a.kind.radius() + PLAYER_R + a.kind.reach() * 0.6 && a.swipe_cd <= 0.0 {
+                    a.attack = 0;
+                    a.windup_max = match a.kind {
+                        Beast::Boss => 0.75,
+                        Beast::Bear => 0.65,
+                        _ => 0.5,
+                    };
+                    a.windup = a.windup_max;
+                    a.swipe_cd = if a.kind == Beast::Boss { 2.0 } else { 2.4 };
+                }
             }
         }
-        for (k, kind) in swipes {
+        for s in snds {
+            self.snd(s);
+        }
+        for (k, kind, attack, pos) in swipes {
+            if attack == 1 {
+                self.fx.push(Fx::Shake(0.6));
+                self.fx.push(Fx::Ring(pos, Color::new(0.6, 0.85, 1.0, 1.0)));
+                self.fx.push(Fx::Puff(pos, Color::new(0.92, 0.96, 1.0, 1.0), 24));
+                self.snd(Snd::Hit);
+            }
+            if k == 0 {
+                if kind != Beast::Wolf || attack == 1 {
+                    let p = self.player.pos;
+                    self.text(p + vec2(0.0, -60.0), "Dodged!", Color::new(0.6, 0.95, 1.0, 1.0));
+                }
+                continue;
+            }
             if kind == Beast::Boss {
                 self.snd(Snd::Roar);
             }
@@ -1765,6 +1921,13 @@ impl Game {
         if fuel_frac < 0.2 && self.tut.bought {
             return Some(("Hearth is running low - feed it logs".into(), HEARTH));
         }
+        if self.thaw {
+            if let Some(i) = pad_index("journey") {
+                if self.pad_visible(i) && self.coins + self.coin_pile >= self.pad_cost(i) / 2 {
+                    return Some(("Journey North to found a new camp".into(), PADS[i].pos));
+                }
+            }
+        }
         if !self.tut.fed_hearth {
             if logs >= 3 {
                 return Some(("Carry the logs to the hearth".into(), HEARTH));
@@ -1797,7 +1960,7 @@ impl Game {
         }
         if !self.tut.bought {
             if let Some(i) = (0..PADS.len()).find(|&i| self.pad_ready(i)) {
-                if self.coins >= PADS[i].cost - self.pad_paid[i] {
+                if self.coins >= self.pad_cost(i) - self.pad_paid[i] {
                     return Some((format!("Stand on the pad: {}", PADS[i].label), PADS[i].pos));
                 }
             }
@@ -1845,6 +2008,7 @@ impl Game {
             }
         }
         let t = &self.tut;
+        s.push_str(&format!("camp {}\n", self.camp));
         s.push_str(&format!("tut {} {} {} {} {}\n", t.fed_hearth as u8, t.cooked as u8, t.served as u8, t.got_coins as u8, t.bought as u8));
         s
     }
@@ -1899,6 +2063,9 @@ impl Game {
                     }
                 }
                 Some("grill") => grills.push((num(1) as usize, num(2) as u32, num(3) as u32)),
+                Some("camp") => {
+                    g.camp = num(1) as u32;
+                }
                 Some("tut") => {
                     g.tut.fed_hearth = num(1) > 0.0;
                     g.tut.cooked = num(2) > 0.0;
@@ -2100,8 +2267,8 @@ impl Bot {
         // cheapest affordable pad
         let mut best: Option<(usize, u64)> = None;
         for i in 0..PADS.len() {
-            if g.pad_ready(i) {
-                let rem = PADS[i].cost - g.pad_paid[i];
+            if g.pad_ready(i) && PADS[i].effect != Effect::NewCamp {
+                let rem = g.pad_cost(i) - g.pad_paid[i];
                 if g.coins >= rem && best.is_none_or(|b| rem < b.1) {
                     best = Some((i, rem));
                 }
@@ -2145,6 +2312,27 @@ mod tests {
                 assert!(pad_index(r).is_some(), "pad {} requires missing {}", p.id, r);
             }
         }
+    }
+
+    #[test]
+    fn journey_north_starts_a_better_camp() {
+        let mut g = Game::new(3);
+        let j = pad_index("journey").unwrap();
+        assert!(!g.pad_visible(j), "hidden before the thaw");
+        g.thaw = true;
+        g.hearth.level = MAX_LEVEL;
+        assert!(g.pad_ready(j));
+        assert_eq!(g.pad_cost(j), 30000);
+        g.complete_pad(j, true);
+        assert!(g.journey);
+        let next = Game::new_camp(3, 1).with_intro();
+        assert_eq!(next.camp, 1);
+        assert_eq!(next.pack_lv, 1);
+        assert!(next.price() > Game::new(3).price());
+        assert_eq!(next.pad_cost(j), 60000);
+        assert_eq!(next.survivors.len(), 3);
+        let back = Game::load(&next.to_save(), 3).unwrap();
+        assert_eq!(back.camp, 1);
     }
 
     #[test]
@@ -2197,7 +2385,7 @@ mod tests {
                 let _ = last;
                 println!("{:6.1} min  pads done {:2}  (stack cap {})", t / 60.0, d, g.cap());
             }
-            if g.thaw && g.pad_done.iter().all(|d| *d) {
+            if g.thaw && (0..PADS.len()).all(|i| g.pad_done[i] || PADS[i].effect == Effect::NewCamp) {
                 break;
             }
         }

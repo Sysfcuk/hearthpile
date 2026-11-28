@@ -31,7 +31,8 @@ jobs:
         run: |
           bash scripts/build_web.sh
           # cache-bust the wasm/js on every deploy
-          sed -i "s/?v=[0-9a-z]*/?v=${GITHUB_SHA::8}/g" web/index.html
+          sed -i "s/?v=[0-9a-z]*/?v=${GITHUB_SHA::8}/g" web/index.html web/sw.js
+          sed -i "s/const VERSION = \"dev\"/const VERSION = \"${GITHUB_SHA::8}\"/" web/sw.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

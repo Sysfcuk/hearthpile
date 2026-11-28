@@ -122,6 +122,8 @@ pub struct Renderer {
     night: f32,
     player_screen: Vec2,
     pub fade: f32,
+    /// Opening camera shot on the freezing queue (seconds left).
+    intro: f32,
 }
 
 fn snow_texture() -> Texture2D {
@@ -255,6 +257,18 @@ impl Renderer {
             night: 0.0,
             player_screen: Vec2::ZERO,
             fade: 1.0,
+            intro: 0.0,
+        }
+    }
+
+    pub fn night(&self) -> f32 {
+        self.night
+    }
+    /// Burst of coins flying from `from` (screen) into the HUD counter.
+    pub fn coin_burst(&mut self, from: Vec2, n: usize) {
+        for i in 0..n.min(40) {
+            let jitter = vec2(self.rng.range(-60.0, 60.0), self.rng.range(-40.0, 40.0)) * self.u;
+            self.ui_coins.push(UiCoin { from: from + jitter, t: 0.0, delay: i as f32 * 0.03, arc: self.rng.range(-120.0, 120.0) });
         }
     }
 
@@ -268,6 +282,10 @@ impl Renderer {
         self.texts.clear();
         self.toasts.clear();
         self.fade = 1.0;
+        if g.time < 1.0 && !g.survivors.is_empty() {
+            self.intro = 2.6;
+            self.cam = QUEUE0 + vec2(40.0, -30.0);
+        }
     }
 
     // ───────────── text ─────────────
@@ -392,8 +410,15 @@ impl Renderer {
         self.punch = (self.punch - dt * 0.25).max(0.0);
         self.zoom += (target_zoom * (1.0 + self.punch) - self.zoom) * (1.0 - (-2.5 * dt).exp());
         let lift = (stack_top_h(n) * 0.35).min(160.0);
-        let target = g.player.pos + vec2(0.0, -lift) + g.player.vel * 0.18;
-        self.cam += (target - self.cam) * (1.0 - (-7.5 * dt).exp());
+        self.intro = (self.intro - dt).max(0.0);
+        let (target, follow) = if self.intro > 0.6 {
+            (QUEUE0 + vec2(40.0, -30.0), 3.0)
+        } else if self.intro > 0.0 {
+            (g.player.pos + vec2(0.0, -lift), 3.0)
+        } else {
+            (g.player.pos + vec2(0.0, -lift) + g.player.vel * 0.18, 7.5)
+        };
+        self.cam += (target - self.cam) * (1.0 - (-follow * dt).exp());
         self.shake = (self.shake - dt * 1.8).max(0.0);
         self.shake_off = if self.shake > 0.0 { self.rng.dir() * self.shake * 10.0 * self.u } else { Vec2::ZERO };
         self.flash = (self.flash - dt * 1.5).max(0.0);
@@ -842,7 +867,24 @@ impl Renderer {
                 continue;
             }
             let half = if matches!(d.effect, Effect::Zone(_)) { PAD_HALF * 1.3 } else { PAD_HALF };
-            art::pad(sp, s, half, g.pad_paid[i] as f32 / d.cost as f32, g.pad_ready(i), t);
+            art::pad(sp, s, half, g.pad_paid[i] as f32 / g.pad_cost(i) as f32, g.pad_ready(i), t);
+        }
+
+        // telegraphed beast attacks: warning zones on the ground
+        for a in &g.animals {
+            if !a.alive || a.windup <= 0.0 {
+                continue;
+            }
+            let sp = self.w2s(a.pos);
+            if !self.on_screen(sp, 300.0 * s) {
+                continue;
+            }
+            let k = 1.0 - a.windup / a.windup_max.max(0.01);
+            let r = if a.attack == 1 { SLAM_R } else { a.kind.radius() + PLAYER_R + a.kind.reach() };
+            let blink = 0.55 + 0.45 * (t * 18.0).sin().abs();
+            gfx::disc(sp, r * s, r * s * 0.55, Color::new(1.0, 0.15, 0.1, 0.16 + 0.10 * blink));
+            gfx::disc(sp, r * s * k, r * s * 0.55 * k, Color::new(1.0, 0.25, 0.12, 0.28));
+            gfx::ell_ring(sp, r * s, r * s * 0.55, 3.0 * s, Color::new(1.0, 0.35, 0.2, 0.75 * blink));
         }
 
         // ── y-sorted objects ──
@@ -1264,7 +1306,7 @@ impl Renderer {
             art::icon(d.icon, ip, 13.0 * s, t);
             self.text(d.label, sp.x, ip.y - 30.0 * s, 13.0 * ts, if ready { WHITE } else { Color::new(0.85, 0.87, 0.92, 1.0) }, 0.5, true);
             if ready {
-                let rem = d.cost - g.pad_paid[i];
+                let rem = g.pad_cost(i) - g.pad_paid[i];
                 let txt = fmt_num(rem);
                 let tw = self.text_width(&txt, 15.0 * ts);
                 let cx = sp.x + 7.0 * ts;
@@ -1362,6 +1404,12 @@ impl Renderer {
             gfx::flush_glows();
         }
         self.text(&coins, pad + 38.0 * u, top + 19.0 * u, 22.0 * u * bump, WHITE, 0.0, true);
+        if g.camp > 0 {
+            let label = format!("CAMP {}", roman(g.camp + 1));
+            let w = self.text_width(&label, 12.0 * u) + 18.0 * u;
+            gfx::rrect(pad + 6.0 * u, top + 42.0 * u, w, 20.0 * u, 10.0 * u, Color::new(0.55, 0.78, 1.0, 0.95), Color::new(0.25, 0.45, 0.85, 0.95));
+            self.text(&label, pad + 6.0 * u + w / 2.0, top + 52.0 * u, 12.0 * u, WHITE, 0.5, true);
+        }
         // flying UI coins
         for c in &self.ui_coins {
             if c.delay > 0.0 {

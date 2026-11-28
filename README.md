@@ -8,7 +8,18 @@ Chop pines and hunt rabbits, wolves, bears and elk, and carry a ridiculous tower
 meat on your back. Keep the hearth burning, grill the meat, and feed the freezing survivors
 who queue up at your counter. Spend their coins on floor pads that unlock bigger packs
 (12 → 2,500 items), helpers who run the camp for you, and new lands. The finale is the giant
-polar bear Frostjaw, and the Thaw at hearth level 10.
+polar bear Frostjaw, whose ground slams you can see coming and dodge. After the Thaw at hearth
+level 10 you can **Journey North** to found a colder camp with permanent bonuses. Each new
+camp starts with a bigger pack and sells meat for more.
+
+Other features:
+* **Day/night cycle** with dynamic lighting: the hearth, grills, windows, tents and your lantern
+  all cast light.
+* **Generative music**: a bell melody by day and a music box by night, plus wind and fire
+  ambience. All of it is composed and synthesised in code at start-up.
+* **Offline earnings**: your residents and helpers keep working while you're away.
+* **Installable**: add it to your home screen and it runs full-screen and offline (a PWA).
+* Settings for music, sound and vibration.
 
 The game copies the *kind of ad* used to market some survival 4X games, the "idle arcade"
 playable you can't actually play in the real game. It is an original game: name, art, map and
@@ -45,7 +56,8 @@ cargo run --release              # desktop window
 ./scripts/build_web.sh           # build web/ (wasm + JS loader)
 python -m http.server -d web     # then open http://localhost:8000
 ```
-Dev keys in-game: `B` autopilot, `F` fast-forward, `G` +20k coins and +1 hearth level.
+Dev keys in-game: `B` autopilot, `F` fast-forward, `G` +20k coins and +1 hearth level,
+`J` jump to the Thaw. `python scripts/make_icons.py` regenerates the app icons.
 
 ## Credits & licences
 * Code: MIT (see `LICENSE`).

@@ -25,6 +25,7 @@
         new Uint8Array(wasm_memory.buffer, ptr, len).set(pending.subarray(0, len));
         pending = null;
       };
+      importObject.env.hp_now = function () { return Date.now() / 1000; };
       importObject.env.hp_vibrate = function (ms) {
         try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {}
       };

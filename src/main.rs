@@ -163,12 +163,31 @@ fn demo_game() -> Game {
     g
 }
 
-fn save_text(g: &Game, muted: bool) -> String {
+#[derive(Clone, Copy)]
+struct Settings {
+    sound: bool,
+    music: bool,
+    vibration: bool,
+}
+
+fn save_text(g: &Game, st: &Settings) -> String {
     let mut s = g.to_save();
-    if muted {
+    if !st.sound {
         s.push_str("mute 1\n");
     }
+    if !st.music {
+        s.push_str("nomusic 1\n");
+    }
+    if !st.vibration {
+        s.push_str("novibe 1\n");
+    }
+    s.push_str(&format!("saved_at {}\n", platform::now_secs() as u64));
     s
+}
+
+fn fmt_duration(secs: f64) -> String {
+    let m = (secs / 60.0) as u64;
+    if m >= 60 { format!("{}h {:02}m", m / 60, m % 60) } else { format!("{m}m") }
 }
 
 #[macroquad::main(conf)]
@@ -181,18 +200,28 @@ async fn main() {
     let mut sfx: Option<sfx::Sfx> = None;
     let sfx_loader = macroquad::experimental::coroutines::start_coroutine(async { sfx::Sfx::load().await });
     let mut sfx_pending = true;
-    let mut muted = false;
-
     let saved = platform::load();
     let mut has_save = false;
+    let flag = |k: &str| saved.as_deref().is_some_and(|s| s.lines().any(|l| l.trim() == k));
+    let mut settings = Settings { sound: !flag("mute 1"), music: !flag("nomusic 1"), vibration: !flag("novibe 1") };
+    platform::set_vibration(settings.vibration);
+    // offline earnings
+    let mut welcome: Option<(f64, u64)> = None;
     let mut game = match saved.as_deref().and_then(|s| Game::load(s, WORLD_SEED)) {
         Some(g) => {
             has_save = g.time > 5.0;
+            let saved_at = saved.as_deref().and_then(|s| s.lines().find_map(|l| l.strip_prefix("saved_at ").and_then(|v| v.trim().parse::<f64>().ok())));
+            if let Some(at) = saved_at {
+                let away = (platform::now_secs() - at).clamp(0.0, 3.0 * 3600.0);
+                let earned = (g.offline_rate() * away) as u64;
+                if away > 90.0 && earned > 0 {
+                    welcome = Some((away, earned));
+                }
+            }
             g
         }
-        None => Game::new(WORLD_SEED),
+        None => Game::new_camp(WORLD_SEED, 0).with_intro(),
     };
-    muted = saved.as_deref().is_some_and(|s| s.lines().any(|l| l.trim() == "mute 1")) || muted;
 
     let mut demo = demo_game();
     let mut bot = Bot::default();
@@ -213,11 +242,22 @@ async fn main() {
             sfx_pending = false;
             sfx = sfx_loader.retrieve();
             if let Some(s) = sfx.as_mut() {
-                s.muted = muted;
+                s.muted = !settings.sound;
+                s.music = settings.music;
             }
         }
         let ptr = read_pointer();
         let now = get_time();
+        // ambient mix: day/night music crossfade, wind, hearth crackle by distance
+        if let Some(s) = sfx.as_mut() {
+            let g = if screen == Screen::Title { &demo } else { &game };
+            let night = renderer.night();
+            let quiet = if menu { 0.45 } else { 1.0 };
+            let bl = if g.blizzard.active > 0.0 { 1.0 } else { 0.0 };
+            let near = (1.0 - g.player.pos.distance(sim::HEARTH) / 650.0).clamp(0.0, 1.0);
+            let fire = if g.hearth.fuel > 0.0 { 0.10 + 0.45 * near * near } else { 0.0 };
+            s.mix(0.30 * (1.0 - night) * quiet, 0.34 * night * quiet, (0.10 + 0.08 * night + 0.35 * bl) * quiet, fire * quiet);
+        }
 
         match screen {
             Screen::Title => {
@@ -272,6 +312,9 @@ async fn main() {
                 if hit || key || (ptr.pressed.is_some() && title_t > 0.5) {
                     screen = Screen::Play;
                     renderer.reset_for(&game);
+                    if welcome.is_some() {
+                        menu = false;
+                    }
                     if let Some(s) = sfx.as_mut() {
                         s.play(sim::Snd::Unlock, now);
                     }
@@ -294,7 +337,8 @@ async fn main() {
                         }
                     }
                 }
-                let sv = stick.update(stick_press, ptr.down, !menu, dt, u);
+                let modal = welcome.is_some();
+                let sv = stick.update(if modal { None } else { stick_press }, ptr.down, !menu && !modal, dt, u);
                 if sv != Vec2::ZERO {
                     dir = sv;
                 }
@@ -309,15 +353,29 @@ async fn main() {
                     game.coins += 20000;
                     game.hearth.level = (game.hearth.level + 1).min(sim::MAX_LEVEL);
                 }
+                if is_key_pressed(KeyCode::J) {
+                    // dev: jump to the Thaw with enough coins for the Journey North
+                    game.hearth.level = sim::MAX_LEVEL;
+                    game.thaw = true;
+                    game.coins += 100_000;
+                }
                 if renderer.hitstop > 0.0 {
                     renderer.hitstop -= dt;
-                } else if !menu {
+                } else if !menu && welcome.is_none() {
                     let steps = if fast { 40 } else { 1 };
                     for _ in 0..steps {
                         let step_dt = if fast { 1.0 / 30.0 } else { dt };
                         let inp = if autopilot { pilot.input(&game, step_dt) } else { Input { dir } };
                         game.update(&inp, step_dt);
                     }
+                }
+                if game.journey {
+                    let mut next = Game::new_camp(WORLD_SEED, game.camp + 1).with_intro();
+                    next.stats = std::mem::take(&mut game.stats);
+                    next.time = 0.0;
+                    game = next;
+                    renderer.reset_for(&game);
+                    platform::save(&save_text(&game, &settings));
                 }
                 for s in game.drain_sounds() {
                     if let Some(sfx) = sfx.as_mut() {
@@ -329,7 +387,7 @@ async fn main() {
                 renderer.render(&game);
                 renderer.draw_overlay(&game);
                 renderer.draw_weather(&game);
-                renderer.draw_hud(&game, !menu);
+                renderer.draw_hud(&game, !menu && welcome.is_none());
                 renderer.draw_joystick(stick.vis_origin, stick.vis_knob, stick.alpha, stick.active);
 
                 // gear button
@@ -367,21 +425,40 @@ async fn main() {
                         menu = false;
                     }
                     y += bh + 14.0 * u;
-                    let snd_label = if muted { "SOUND: OFF" } else { "SOUND: ON" };
-                    if button(&renderer, Rect::new(px, y, pw, bh), snd_label, Color::new(0.25, 0.42, 0.75, 1.0), press, ptr.down) {
-                        muted = !muted;
+                    // three toggles in a row
+                    let gap = 8.0 * u;
+                    let tw = (pw - gap * 2.0) / 3.0;
+                    let on = Color::new(0.25, 0.42, 0.75, 1.0);
+                    let off = Color::new(0.35, 0.37, 0.45, 1.0);
+                    let mut changed = false;
+                    if button(&renderer, Rect::new(px, y, tw, bh), if settings.music { "MUSIC" } else { "music off" }, if settings.music { on } else { off }, press, ptr.down) {
+                        settings.music = !settings.music;
+                        changed = true;
+                    }
+                    if button(&renderer, Rect::new(px + tw + gap, y, tw, bh), if settings.sound { "SOUND" } else { "sound off" }, if settings.sound { on } else { off }, press, ptr.down) {
+                        settings.sound = !settings.sound;
+                        changed = true;
+                    }
+                    if button(&renderer, Rect::new(px + 2.0 * (tw + gap), y, tw, bh), if settings.vibration { "BUZZ" } else { "buzz off" }, if settings.vibration { on } else { off }, press, ptr.down) {
+                        settings.vibration = !settings.vibration;
+                        changed = true;
+                        platform::set_vibration(settings.vibration);
+                        platform::vibrate(80);
+                    }
+                    if changed {
                         if let Some(s) = sfx.as_mut() {
-                            s.muted = muted;
+                            s.muted = !settings.sound;
+                            s.music = settings.music;
                         }
-                        platform::save(&save_text(&game, muted));
+                        platform::save(&save_text(&game, &settings));
                     }
                     y += bh + 14.0 * u;
                     confirm_reset = (confirm_reset - dt).max(0.0);
                     let reset_label = if confirm_reset > 0.0 { "TAP AGAIN TO RESET" } else { "RESET PROGRESS" };
                     if button(&renderer, Rect::new(px, y, pw, bh), reset_label, Color::new(0.70, 0.22, 0.2, 1.0), press, ptr.down) {
                         if confirm_reset > 0.0 {
-                            game = Game::new(WORLD_SEED);
-                            platform::save(&save_text(&game, muted));
+                            game = Game::new_camp(WORLD_SEED, 0).with_intro();
+                            platform::save(&save_text(&game, &settings));
                             confirm_reset = 0.0;
                             menu = false;
                             renderer.reset_for(&game);
@@ -399,7 +476,46 @@ async fn main() {
                 save_t += dt;
                 if save_t > 3.0 {
                     save_t = 0.0;
-                    platform::save(&save_text(&game, muted));
+                    platform::save(&save_text(&game, &settings));
+                }
+
+                // welcome back: offline earnings
+                if let Some((away, earned)) = welcome {
+                    let (sw, sh) = (screen_width(), screen_height());
+                    gfx::rect(0.0, 0.0, sw, sh, Color::new(0.03, 0.05, 0.14, 0.72));
+                    let w = (330.0 * u).min(sw - 24.0);
+                    let h = 300.0 * u;
+                    let x = sw / 2.0 - w / 2.0;
+                    let y0 = sh * 0.26;
+                    let t = renderer.t;
+                    for i in 0..14 {
+                        let ang = i as f32 / 14.0 * std::f32::consts::TAU + t * 0.3;
+                        let rr = 230.0 * u;
+                        let c = vec2(sw / 2.0, y0 + 110.0 * u);
+                        gfx::tri3(c, c + vec2((ang - 0.1).cos(), (ang - 0.1).sin()) * rr, c + vec2((ang + 0.1).cos(), (ang + 0.1).sin()) * rr, Color::new(1.0, 0.85, 0.4, 0.28), Color::new(1.0, 0.85, 0.4, 0.0), Color::new(1.0, 0.85, 0.4, 0.0));
+                    }
+                    gfx::rrect(x - 3.0 * u, y0 - 3.0 * u, w + 6.0 * u, h + 6.0 * u, 24.0 * u, Color::new(1.0, 0.85, 0.4, 1.0), Color::new(0.85, 0.5, 0.12, 1.0));
+                    gfx::rrect(x, y0, w, h, 22.0 * u, Color::new(0.18, 0.26, 0.52, 1.0), Color::new(0.07, 0.10, 0.25, 1.0));
+                    renderer.text("WELCOME BACK!", sw / 2.0, y0 + 36.0 * u, 30.0 * u, Color::new(1.0, 0.88, 0.35, 1.0), 0.5, true);
+                    renderer.text(&format!("You were away {}", fmt_duration(away)), sw / 2.0, y0 + 72.0 * u, 15.0 * u, WHITE, 0.5, false);
+                    renderer.text("Your camp kept working:", sw / 2.0, y0 + 96.0 * u, 15.0 * u, Color::new(0.8, 0.88, 1.0, 1.0), 0.5, false);
+                    let amt = format!("+{}", render::fmt_num(earned));
+                    let aw = renderer.text_width(&amt, 40.0 * u);
+                    let bob = (t * 3.0).sin() * 3.0 * u;
+                    art::coin_icon(vec2(sw / 2.0 - aw / 2.0 - 26.0 * u, y0 + 150.0 * u + bob), 20.0 * u);
+                    renderer.text(&amt, sw / 2.0 + 14.0 * u, y0 + 150.0 * u + bob, 40.0 * u, art::GOLD_LIGHT, 0.5, true);
+                    let br = Rect::new(sw / 2.0 - 110.0 * u, y0 + h - 82.0 * u, 220.0 * u, 58.0 * u);
+                    let collect = button(&renderer, br, "COLLECT", Color::new(0.98, 0.5, 0.14, 1.0), ptr.pressed, ptr.down);
+                    if collect || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+                        game.coins += earned;
+                        renderer.coin_burst(vec2(sw / 2.0, y0 + 150.0 * u), 30);
+                        if let Some(s) = sfx.as_mut() {
+                            s.play(sim::Snd::Unlock, now);
+                        }
+                        platform::vibrate(120);
+                        welcome = None;
+                        platform::save(&save_text(&game, &settings));
+                    }
                 }
             }
         }

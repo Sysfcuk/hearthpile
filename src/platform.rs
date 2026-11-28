@@ -9,6 +9,11 @@ mod imp {
         fn hp_load_len() -> u32;
         fn hp_load(ptr: *mut u8, len: u32);
         fn hp_vibrate(ms: u32);
+        fn hp_now() -> f64;
+    }
+
+    pub fn now_secs() -> f64 {
+        unsafe { hp_now() }
     }
 
     pub fn save(s: &str) {
@@ -24,7 +29,9 @@ mod imp {
         String::from_utf8(buf).ok()
     }
     pub fn vibrate(ms: u32) {
-        unsafe { hp_vibrate(ms) }
+        if super::vibration_on() {
+            unsafe { hp_vibrate(ms) }
+        }
     }
 
     /// Lets the JS plugin's version check find us.
@@ -44,6 +51,19 @@ mod imp {
         std::fs::read_to_string(PATH).ok()
     }
     pub fn vibrate(_ms: u32) {}
+    pub fn now_secs() -> f64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    }
 }
 
-pub use imp::{load, save, vibrate};
+use std::sync::atomic::{AtomicBool, Ordering};
+static VIBRATION: AtomicBool = AtomicBool::new(true);
+pub fn set_vibration(on: bool) {
+    VIBRATION.store(on, Ordering::Relaxed);
+}
+#[allow(dead_code)]
+pub fn vibration_on() -> bool {
+    VIBRATION.load(Ordering::Relaxed)
+}
+
+pub use imp::{load, now_secs, save, vibrate};
