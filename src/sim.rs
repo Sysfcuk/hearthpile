@@ -135,7 +135,7 @@ pub const PAD_HALF: f32 = 34.0;
 // ───────────────────────────── balance tables ─────────────────────────────
 
 pub const PACK: [usize; 7] = [12, 25, 60, 150, 400, 1000, 2500];
-pub const SPEED: [f32; 4] = [175.0, 205.0, 240.0, 285.0];
+pub const SPEED: [f32; 4] = [200.0, 235.0, 272.0, 318.0];
 pub const AXE_DMG: [i32; 4] = [1, 2, 3, 6];
 pub const SWING: [f32; 4] = [0.40, 0.34, 0.28, 0.22];
 pub const XP_NEED: [u64; 9] = [30, 110, 260, 520, 950, 1500, 2300, 3200, 4000];
@@ -799,7 +799,9 @@ impl Game {
         }
         let target_v = dir * speed;
         let prev_v = self.player.vel;
-        self.player.vel = prev_v + (target_v - prev_v) * (1.0 - (-14.0 * dt).exp());
+        // snappy: ~95% of target velocity within 0.1s, near-instant stops
+        let rate = if dir.length() < 0.05 { 34.0 } else { 26.0 };
+        self.player.vel = prev_v + (target_v - prev_v) * (1.0 - (-rate * dt).exp());
         let accel_x = (self.player.vel.x - prev_v.x) / dt.max(1e-4);
 
         // stack lean spring: leans opposite to acceleration

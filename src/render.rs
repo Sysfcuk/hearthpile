@@ -392,8 +392,8 @@ impl Renderer {
         self.punch = (self.punch - dt * 0.25).max(0.0);
         self.zoom += (target_zoom * (1.0 + self.punch) - self.zoom) * (1.0 - (-2.5 * dt).exp());
         let lift = (stack_top_h(n) * 0.35).min(160.0);
-        let target = g.player.pos + vec2(0.0, -lift) + g.player.vel * 0.25;
-        self.cam += (target - self.cam) * (1.0 - (-5.0 * dt).exp());
+        let target = g.player.pos + vec2(0.0, -lift) + g.player.vel * 0.18;
+        self.cam += (target - self.cam) * (1.0 - (-7.5 * dt).exp());
         self.shake = (self.shake - dt * 1.8).max(0.0);
         self.shake_off = if self.shake > 0.0 { self.rng.dir() * self.shake * 10.0 * self.u } else { Vec2::ZERO };
         self.flash = (self.flash - dt * 1.5).max(0.0);
@@ -1481,13 +1481,42 @@ impl Renderer {
         }
     }
 
-    pub fn draw_joystick(&self, origin: Vec2, cur: Vec2) {
-        let r = 58.0 * self.u;
-        gfx::soft(origin, r * 1.2, r * 1.2, Color::new(0.05, 0.08, 0.2, 0.25));
-        gfx::ring(origin, r, r, Color::new(1.0, 1.0, 1.0, 0.55));
-        let d = cur - origin;
-        let k = if d.length() > r { d.normalize() * r } else { d };
-        gfx::ball(origin + k, r * 0.45, r * 0.45, Color::new(0.95, 0.97, 1.0, 0.85));
+    /// Semi-transparent joystick: frosted base, rim, direction glow and a glossy knob.
+    pub fn draw_joystick(&self, origin: Vec2, knob: Vec2, alpha: f32, active: bool) {
+        if alpha < 0.01 {
+            return;
+        }
+        let u = self.u;
+        let r = 52.0 * u;
+        let a = alpha;
+        // base
+        gfx::soft(origin + vec2(0.0, 6.0 * u), r * 1.35, r * 1.25, Color::new(0.02, 0.05, 0.15, 0.22 * a));
+        gfx::disc(origin, r, r, Color::new(0.12, 0.18, 0.36, 0.28 * a));
+        gfx::ring(origin, r, r, Color::new(1.0, 1.0, 1.0, 0.55 * a));
+        gfx::ring(origin, r * 0.62, r * 0.62, Color::new(1.0, 1.0, 1.0, 0.14 * a));
+        // direction chevrons
+        for i in 0..4 {
+            let ang = i as f32 * std::f32::consts::FRAC_PI_2;
+            let d = vec2(ang.cos(), ang.sin());
+            let p = origin + d * r * 0.80;
+            let perp = vec2(-d.y, d.x);
+            let lit = active && knob.length() > 4.0 && knob.normalize().dot(d) > 0.6;
+            let c = if lit { Color::new(1.0, 0.85, 0.35, 0.95 * a) } else { Color::new(1.0, 1.0, 1.0, 0.40 * a) };
+            gfx::tri(p + d * 6.0 * u, p - d * 2.0 * u + perp * 6.0 * u, p - d * 2.0 * u - perp * 6.0 * u, c);
+        }
+        // glow toward the pushed direction
+        if active && knob.length() > 4.0 {
+            let k = (knob.length() / r).min(1.0);
+            gfx::glow(origin + knob * 0.7, r * 0.9, Color::new(1.0, 0.8, 0.35, 0.30 * k * a));
+            gfx::flush_glows();
+        }
+        // knob
+        let kp = origin + knob;
+        let kr = r * 0.46;
+        gfx::soft(kp + vec2(0.0, 5.0 * u), kr * 1.25, kr * 1.1, Color::new(0.02, 0.05, 0.15, 0.30 * a));
+        gfx::ball(kp, kr, kr, Color::new(0.88, 0.92, 1.0, 0.62 * a));
+        gfx::ring(kp, kr, kr, Color::new(1.0, 1.0, 1.0, 0.75 * a));
+        gfx::soft(kp + vec2(-kr * 0.3, -kr * 0.35), kr * 0.45, kr * 0.28, Color::new(1.0, 1.0, 1.0, 0.55 * a));
     }
 }
 

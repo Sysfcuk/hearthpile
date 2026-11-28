@@ -52,6 +52,79 @@ fn read_pointer() -> Pointer {
     }
 }
 
+/// Floating virtual joystick: rests semi-transparent at the bottom of the
+/// screen, jumps under the thumb on touch, follows if dragged past its rim,
+/// and springs back home on release.
+struct Stick {
+    active: bool,
+    origin: Vec2,
+    cur: Vec2,
+    vis_origin: Vec2,
+    vis_knob: Vec2,
+    alpha: f32,
+}
+
+impl Stick {
+    fn new() -> Stick {
+        Stick { active: false, origin: Vec2::ZERO, cur: Vec2::ZERO, vis_origin: Vec2::ZERO, vis_knob: Vec2::ZERO, alpha: 0.0 }
+    }
+    fn radius(u: f32) -> f32 {
+        52.0 * u
+    }
+    fn rest(sw: f32, sh: f32, u: f32) -> Vec2 {
+        vec2(sw * 0.5, sh - 118.0 * u)
+    }
+    /// Returns the movement vector (length 0..=1).
+    fn update(&mut self, pressed: Option<Vec2>, down: Option<Vec2>, enabled: bool, dt: f32, u: f32) -> Vec2 {
+        let (sw, sh) = (screen_width(), screen_height());
+        let r = Self::radius(u);
+        if !enabled {
+            self.active = false;
+        } else if let Some(p) = pressed {
+            self.active = true;
+            self.origin = p;
+            self.cur = p;
+        }
+        let mut out = Vec2::ZERO;
+        if self.active {
+            match down {
+                Some(cur) => {
+                    self.cur = cur;
+                    let d = cur - self.origin;
+                    if d.length() > r {
+                        self.origin = cur - d.normalize() * r;
+                    }
+                    let v = (self.cur - self.origin) / r;
+                    let m = v.length();
+                    // small dead zone, then reach full speed at ~55% deflection
+                    let dead = 0.08;
+                    if m > dead {
+                        let k = ((m - dead) / (0.55 - dead)).min(1.0);
+                        out = v / m * (0.35 + 0.65 * k);
+                    }
+                }
+                None => self.active = false,
+            }
+        }
+        // visuals: snap to the thumb, ease back to rest
+        let rest = Self::rest(sw, sh, u);
+        if self.active {
+            self.vis_origin = self.origin;
+            self.vis_knob = (self.cur - self.origin).clamp_length_max(r);
+        } else {
+            if self.vis_origin == Vec2::ZERO {
+                self.vis_origin = rest;
+            }
+            let k = 1.0 - (-14.0 * dt).exp();
+            self.vis_origin += (rest - self.vis_origin) * k;
+            self.vis_knob += (Vec2::ZERO - self.vis_knob) * (1.0 - (-20.0 * dt).exp());
+        }
+        let target_a = if !enabled { 0.0 } else if self.active { 1.0 } else { 0.55 };
+        self.alpha += (target_a - self.alpha) * (1.0 - (-12.0 * dt).exp());
+        out
+    }
+}
+
 fn keyboard_dir() -> Vec2 {
     let mut d = Vec2::ZERO;
     if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
@@ -124,7 +197,7 @@ async fn main() {
     let mut demo = demo_game();
     let mut bot = Bot::default();
     let mut screen = Screen::Title;
-    let mut joy: Option<(Vec2, Vec2)> = None;
+    let mut stick = Stick::new();
     let mut menu = false;
     let mut confirm_reset = 0.0f32;
     let mut save_t = 0.0;
@@ -211,33 +284,19 @@ async fn main() {
 
                 // input
                 let mut dir = keyboard_dir();
+                let mut stick_press = ptr.pressed;
                 if !menu {
                     if let Some(p) = ptr.pressed {
                         if gear.contains(p) {
                             menu = true;
                             ui_press = true;
-                        } else {
-                            joy = Some((p, p));
+                            stick_press = None;
                         }
                     }
-                    if let (Some((o, _)), Some(cur)) = (joy, ptr.down) {
-                        let r = 58.0 * u;
-                        let mut origin = o;
-                        let d = cur - origin;
-                        if d.length() > r {
-                            origin = cur - d.normalize() * r;
-                        }
-                        joy = Some((origin, cur));
-                        let v = (cur - origin) / r;
-                        if v.length() > 0.12 {
-                            dir = v.clamp_length_max(1.0);
-                        }
-                    }
-                    if ptr.down.is_none() {
-                        joy = None;
-                    }
-                } else {
-                    joy = None;
+                }
+                let sv = stick.update(stick_press, ptr.down, !menu, dt, u);
+                if sv != Vec2::ZERO {
+                    dir = sv;
                 }
 
                 if is_key_pressed(KeyCode::B) {
@@ -271,9 +330,7 @@ async fn main() {
                 renderer.draw_overlay(&game);
                 renderer.draw_weather(&game);
                 renderer.draw_hud(&game, !menu);
-                if let Some((o, c)) = joy {
-                    renderer.draw_joystick(o, c);
-                }
+                renderer.draw_joystick(stick.vis_origin, stick.vis_knob, stick.alpha, stick.active);
 
                 // gear button
                 pill(gear.x, gear.y, gear.w, gear.h);
