@@ -1,0 +1,47 @@
+# 🔥 Hearthpile
+
+**Stack it. Burn it. Survive.** A mobile-first *idle-arcade* survival game written in Rust.
+
+▶ **Play:** https://sysfcuk.github.io/hearthpile/ (works on phones, so add it to your home screen)
+
+Chop pines and hunt rabbits, wolves, bears and elk, and carry a ridiculous tower of logs and
+meat on your back. Keep the hearth burning, grill the meat, and feed the freezing survivors
+who queue up at your counter. Spend their coins on floor pads that unlock bigger packs
+(12 → 2,500 items), helpers who run the camp for you, and new lands. The finale is the giant
+polar bear Frostjaw, and the Thaw at hearth level 10.
+
+The game copies the *kind of ad* used to market some survival 4X games, the "idle arcade"
+playable you can't actually play in the real game. It is an original game: name, art, map and
+characters are all made for this project. See [DESIGN.md](DESIGN.md) for the research and design.
+
+## Controls
+* **Touch / mouse:** drag anywhere for a floating joystick.
+* **Keyboard:** WASD / arrow keys, Esc to pause.
+* Walk into trees, animals, stations and pads. Everything else is automatic.
+
+## How it's built
+* **Rust + [macroquad](https://github.com/not-fl3/macroquad) 0.4** compiled to `wasm32-unknown-unknown`
+  (about 700 KB of wasm, no wasm-bindgen).
+* `src/sim.rs`: deterministic game logic with no rendering, so it runs headless.
+* `src/art.rs`: **every sprite is drawn procedurally** from shapes. No image assets.
+* `src/sfx.rs`: **every sound is synthesised** into WAV buffers at start-up.
+* `src/render.rs`: camera, y-sorted world, particles, HUD.
+* `web/hearthpile.js`: a tiny miniquad plugin for `localStorage` saves and vibration.
+
+### Balance is tested by a bot
+`cargo test --release bot_plays -- --nocapture` runs a greedy autoplayer through the whole
+game headless and prints a pacing report (every level-up and unlock with timestamps). CI runs it
+on every push. A full play-through currently takes the bot about 100 minutes.
+
+### Run locally
+```sh
+cargo run --release              # desktop window
+./scripts/build_web.sh           # build web/ (wasm + JS loader)
+python -m http.server -d web     # then open http://localhost:8000
+```
+Dev keys in-game: `B` autopilot, `F` fast-forward, `G` +20k coins and +1 hearth level.
+
+## Credits & licences
+* Code: MIT (see `LICENSE`).
+* Font: [Lilita One](https://fonts.google.com/specimen/Lilita+One) by Juan Montoreano, SIL Open Font License 1.1 (`assets/OFL.txt`).
+* Art and audio: generated in code for this project.

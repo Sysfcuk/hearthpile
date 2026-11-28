@@ -721,16 +721,16 @@ impl Renderer {
                 }
                 d += step;
             }
-            // label near the player
-            let inset = 150.0;
-            let lp = vec2(g.player.pos.x.clamp(r.x + inset, r.x + r.w - inset), g.player.pos.y.clamp(r.y + inset, r.y + r.h - inset));
-            let mut sp = self.w2s(lp);
+            // label centred on the visible part of the zone
             let za = self.w2s(vec2(r.x, r.y));
             let zb = self.w2s(vec2(r.x + r.w, r.y + r.h));
-            let lm = 110.0 * self.u;
-            sp.x = sp.x.clamp(lm.min(self.sw / 2.0), (self.sw - lm).max(self.sw / 2.0)).clamp(za.x + 20.0, zb.x - 20.0);
-            sp.y = sp.y.clamp(120.0 * self.u, self.sh - 60.0 * self.u).clamp(za.y + 50.0, zb.y - 30.0);
-            if self.on_screen(sp, 0.0) {
+            let vx0 = za.x.max(0.0);
+            let vx1 = zb.x.min(self.sw);
+            let vy0 = za.y.max(110.0 * self.u);
+            let vy1 = zb.y.min(self.sh);
+            let big_enough = vx1 - vx0 > 200.0 * self.u && vy1 - vy0 > 90.0 * self.u;
+            let sp = vec2((vx0 + vx1) / 2.0, (vy0 + vy1) / 2.0);
+            if big_enough && self.on_screen(sp, 0.0) {
                 let u = self.u;
                 art::lock(sp + vec2(0.0, -26.0 * u), 16.0 * u);
                 self.text(ZONES[z].name, sp.x, sp.y + 4.0 * u, 22.0 * u, Color::new(0.35, 0.45, 0.65, 1.0), 0.5, false);
@@ -905,7 +905,12 @@ impl Renderer {
             let pop = 1.0 + (1.0 - k) * 0.6 + ((to.t * 5.0).min(std::f32::consts::PI)).sin() * 0.06;
             let y = self.sh * 0.30;
             let a = if to.t > 2.2 { (1.0 - (to.t - 2.2) / 0.4).max(0.0) } else { 1.0 };
-            let size = 30.0 * u;
+            let mut size = 30.0 * u;
+            let natural = self.text_width(&to.title, size);
+            let maxw = self.sw - 50.0 * u;
+            if natural * 1.06 > maxw {
+                size *= maxw / (natural * 1.06);
+            }
             let tw = self.text_width(&to.title, size) * pop;
             let w = (tw + 60.0 * u).max(self.text_width(&to.sub, 15.0 * u) + 40.0 * u).min(self.sw - 16.0 * u);
             draw_rectangle(self.sw / 2.0 - w / 2.0, y - 30.0 * u, w, 78.0 * u, Color::new(0.08, 0.12, 0.25, 0.75 * a));

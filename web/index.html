@@ -32,10 +32,10 @@
 <body>
   <canvas id="glcanvas" tabindex="1"></canvas>
   <div id="loading">HEARTHPILE<small>lighting the fire...</small></div>
-  <script src="mq_js_bundle.js?v=7"></script>
-  <script src="hearthpile.js?v=7"></script>
+  <script src="mq_js_bundle.js?v=dev"></script>
+  <script src="hearthpile.js?v=dev"></script>
   <script>
-    load("hearthpile.wasm?v=7");
+    load("hearthpile.wasm?v=dev");
     // hide the loading label once the first frames are drawn
     (function wait() {
       if (typeof wasm_exports !== "undefined" && wasm_exports) {
