@@ -477,11 +477,23 @@ pub fn beast(kind: Beast, o: Vec2, s: f32, face: f32, walk_t: f32, moving: bool,
                 tri(o, s, (24.0 * f, -16.0), (28.0 * f, -16.0), (26.0 * f, -12.0), WHITE);
             }
         }
-        Beast::Bear | Beast::Boss => {
-            let k = if kind == Beast::Boss { 2.2 } else { 1.0 };
+        Beast::Bear | Beast::Boss | Beast::Raging => {
+            let k = match kind {
+                Beast::Boss => 2.2,
+                Beast::Raging => 1.7,
+                _ => 1.0,
+            };
+            if kind == Beast::Raging {
+                let pulse = 0.6 + 0.4 * (t * 6.0).sin();
+                gfx::soft(o, 60.0 * s * k, 22.0 * s * k, Color::new(1.0, 0.2, 0.1, 0.25 * pulse));
+            }
             let s2 = s * k;
             shadow(o, s2, 30.0, 9.0);
-            let (furc, darkc) = if kind == Beast::Boss { (rgb(0.94, 0.96, 1.0), rgb(0.66, 0.76, 0.92)) } else { (rgb(0.48, 0.32, 0.20), rgb(0.30, 0.19, 0.11)) };
+            let (furc, darkc) = match kind {
+                Beast::Boss => (rgb(0.94, 0.96, 1.0), rgb(0.66, 0.76, 0.92)),
+                Beast::Raging => (rgb(0.46, 0.20, 0.14), rgb(0.26, 0.10, 0.07)),
+                _ => (rgb(0.48, 0.32, 0.20), rgb(0.30, 0.19, 0.11)),
+            };
             let fur = fl(furc);
             let dark = fl(darkc);
             for (kx, ph) in [(-16.0, 0.0), (-8.0, 3.1), (9.0, 1.5), (17.0, 4.6)] {
@@ -501,7 +513,10 @@ pub fn beast(kind: Beast, o: Vec2, s: f32, face: f32, walk_t: f32, moving: bool,
             ball(o, s2, 28.0 * f, -40.0, 4.2, 4.0, dark);
             ball(o, s2, 31.0 * f, -27.0, 6.2, 4.6, if kind == Beast::Boss { fl(rgb(0.86, 0.89, 0.96)) } else { fl(rgb(0.64, 0.47, 0.33)) });
             ball(o, s2, 36.0 * f, -28.0, 2.3, 2.0, INK);
-            let eye = if kind == Beast::Boss { rgb(1.0, 0.25, 0.3) } else { INK };
+            let eye = if kind == Beast::Boss || kind == Beast::Raging { rgb(1.0, 0.25, 0.3) } else { INK };
+            if kind == Beast::Raging {
+                gfx::glow(at(o, s2, 26.0 * f, -33.0), 5.0 * s2, Color::new(1.0, 0.2, 0.1, 0.7));
+            }
             circ(o, s2, 26.0 * f, -33.0, 1.8, eye);
             if kind == Beast::Boss {
                 gfx::glow(at(o, s2, 26.0 * f, -33.0), 6.0 * s2, Color::new(1.0, 0.2, 0.25, 0.6));
@@ -1239,4 +1254,91 @@ pub fn crystal_node(o: Vec2, s: f32, alive: bool, shake: f32, t: f32, pop: f32) 
     }
     gfx::glint(at(o, s, -4.0 * k, -32.0 * k), 7.0 * s, Color::new(1.0, 1.0, 1.0, 0.5 + 0.5 * glow));
     ball(o, s, -10.0 * k, -2.0, 9.0 * k, 2.6, SNOW);
+}
+
+
+/// Five-point star (the Stars currency).
+pub fn star_icon(c: Vec2, r: f32, col: Color) {
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        let rr = if i % 2 == 0 { r } else { r * 0.45 };
+        pts.push(c + vec2(a.cos(), a.sin()) * rr);
+    }
+    let inner = mix(col, WHITE, 0.45);
+    for i in 0..10 {
+        gfx::tri3(c, pts[i], pts[(i + 1) % 10], inner, col, darken(col, 0.85));
+    }
+}
+
+pub fn bolt_icon(c: Vec2, r: f32, col: Color) {
+    let s = r / 10.0;
+    tri(c, s, (2.0, -10.0), (-6.0, 2.0), (1.0, 1.0), col);
+    tri(c, s, (-1.0, -1.0), (6.0, -2.0), (-2.0, 10.0), col);
+}
+
+pub fn magnet_icon(c: Vec2, r: f32) {
+    gfx::arc(c + vec2(0.0, -r * 0.1), r * 0.55, r * 0.32, 180.0, 180.0, rgb(0.9, 0.2, 0.2));
+    gfx::rect(c.x - r * 0.71, c.y - r * 0.1, r * 0.32, r * 0.5, rgb(0.9, 0.2, 0.2));
+    gfx::rect(c.x + r * 0.39, c.y - r * 0.1, r * 0.32, r * 0.5, rgb(0.9, 0.2, 0.2));
+    gfx::rect(c.x - r * 0.71, c.y + r * 0.3, r * 0.32, r * 0.2, WHITE);
+    gfx::rect(c.x + r * 0.39, c.y + r * 0.3, r * 0.32, r * 0.2, WHITE);
+}
+
+/// Icon for a boost kind, centred at `c`.
+pub fn boost_icon(k: crate::sim::Boost, c: Vec2, r: f32) {
+    match k {
+        crate::sim::Boost::Speed => bolt_icon(c, r, rgb(0.55, 0.85, 1.0)),
+        crate::sim::Boost::Magnet => magnet_icon(c, r),
+        crate::sim::Boost::Gold => coin_icon(c, r * 0.8),
+    }
+}
+
+pub fn boost_color(k: crate::sim::Boost) -> Color {
+    match k {
+        crate::sim::Boost::Speed => rgb(0.35, 0.75, 1.0),
+        crate::sim::Boost::Magnet => rgb(1.0, 0.35, 0.40),
+        crate::sim::Boost::Gold => rgb(1.0, 0.80, 0.25),
+    }
+}
+
+/// Floating power-up orb.
+pub fn orb(o: Vec2, s: f32, k: crate::sim::Boost, t: f32) {
+    let bob = (t * 3.0).sin() * 5.0;
+    let c = at(o, s, 0.0, -30.0 + bob);
+    let col = boost_color(k);
+    gfx::soft(o, 14.0 * s, 5.0 * s, SHADOW);
+    gfx::quad4([o + vec2(-6.0, 0.0) * s, o + vec2(6.0, 0.0) * s, c + vec2(3.0, 0.0) * s, c + vec2(-3.0, 0.0) * s], [alpha(col, 0.3), alpha(col, 0.3), alpha(col, 0.0), alpha(col, 0.0)]);
+    gfx::glow(c, 34.0 * s, alpha(col, 0.55));
+    gfx::ball(c, 15.0 * s, 15.0 * s, mix(col, WHITE, 0.55));
+    gfx::ring(c, 15.0 * s, 15.0 * s, col);
+    boost_icon(k, c, 10.0 * s);
+    gfx::glint(c + vec2(-6.0, -7.0) * s, 6.0 * s, Color::new(1.0, 1.0, 1.0, 0.8));
+}
+
+/// The bear-hunt trap arena: a ring of sharpened stakes.
+pub fn trap_ring(o: Vec2, s: f32, active: bool, t: f32) {
+    if active {
+        let p = 0.5 + 0.5 * (t * 5.0).sin();
+        gfx::soft(o, 130.0 * s, 60.0 * s, Color::new(1.0, 0.25, 0.15, 0.18 + 0.12 * p));
+        gfx::ell_ring(o, 118.0 * s, 56.0 * s, 3.0 * s, Color::new(1.0, 0.35, 0.2, 0.6 + 0.3 * p));
+    } else {
+        gfx::ell_ring(o, 118.0 * s, 56.0 * s, 2.0 * s, Color::new(0.45, 0.35, 0.3, 0.45));
+    }
+}
+pub fn stake(o: Vec2, s: f32) {
+    shadow(o, s, 5.0, 2.0);
+    recth(o, s, -2.5, -22.0, 5.0, 22.0, BARK_DARK, BARK_LIGHT);
+    tri(o, s, (-2.5, -22.0), (2.5, -22.0), (0.0, -29.0), BARK_LIGHT);
+    ball(o, s, 0.0, -21.0, 3.0, 1.2, SNOW);
+}
+
+pub fn crown(c: Vec2, s: f32) {
+    let base = c;
+    gfx::rect(base.x - 6.0 * s, base.y - 3.0 * s, 12.0 * s, 4.0 * s, GOLD);
+    for x in [-6.0f32, 0.0, 6.0] {
+        gfx::tri(base + vec2(x - 2.5, -2.5) * s, base + vec2(x + 2.5, -2.5) * s, base + vec2(x, -9.0) * s, GOLD);
+        gfx::disc(base + vec2(x, -9.0) * s, 1.3 * s, 1.3 * s, GOLD_LIGHT);
+    }
+    gfx::disc(base + vec2(0.0, -1.0) * s, 1.4 * s, 1.4 * s, rgb(0.9, 0.2, 0.3));
 }

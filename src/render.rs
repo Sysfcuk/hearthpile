@@ -832,6 +832,9 @@ impl Renderer {
                 gfx::light(self.w2s(a.pos + vec2(0.0, -60.0)), 260.0 * s, Color::new(0.4, 0.75, 1.0, 0.35 * k));
             }
         }
+        for o in &g.orbs {
+            gfx::light(self.w2s(o.pos) - vec2(0.0, 30.0 * s), 110.0 * s, art::alpha(art::boost_color(o.kind), 0.4 * k));
+        }
         for n in &g.nodes {
             if n.kind == NodeKind::Crystal && n.alive() {
                 let sp = self.w2s(n.pos);
@@ -940,6 +943,12 @@ impl Renderer {
                 art::fishing_hole(sp, s, t + i as f32, g.fishing[i]);
             }
         }
+        if g.hearth.level >= 3 {
+            let sp = self.w2s(TRAP);
+            if self.on_screen(sp, 160.0 * s) {
+                art::trap_ring(sp, s, g.hunt.active > 0.0, t);
+            }
+        }
         // frozen strangers glow on the snow, crates get a landing marker
         for st in &g.strangers {
             if st.state == StrState::Frozen {
@@ -1032,6 +1041,9 @@ impl Renderer {
             Stranger(usize),
             Crate(usize),
             Pet,
+            Hero(usize),
+            Orb(usize),
+            Stake(usize),
         }
         let mut list: Vec<(f32, D)> = Vec::with_capacity(400);
         let vis = |r: &Renderer, p: Vec2, m: f32| r.on_screen(r.w2s(p), m * s);
@@ -1101,6 +1113,23 @@ impl Renderer {
         if let Some(pet) = &g.pet {
             list.push((pet.pos.y, D::Pet));
         }
+        for i in 0..HEROES.len() {
+            if g.heroes[i] > 0 && vis(self, HEROES[i].pos, 80.0) {
+                list.push((HEROES[i].pos.y, D::Hero(i)));
+            }
+        }
+        for (i, o) in g.orbs.iter().enumerate() {
+            if vis(self, o.pos, 80.0) {
+                list.push((o.pos.y, D::Orb(i)));
+            }
+        }
+        if g.hearth.level >= 3 && vis(self, TRAP, 200.0) {
+            for k in 0..12 {
+                let a = k as f32 / 12.0 * std::f32::consts::TAU;
+                let p = TRAP + vec2(a.cos() * 118.0, a.sin() * 56.0);
+                list.push((p.y, D::Stake(k)));
+            }
+        }
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let player_inbound = g.inbound_player();
@@ -1131,7 +1160,12 @@ impl Renderer {
                 D::Surv(i) => {
                     let sv = &g.survivors[i];
                     let sp = self.w2s(sv.pos);
-                    let look = art::survivor_look(sv.coat);
+                    let mut look = art::survivor_look(sv.coat);
+                    if sv.vip {
+                        look.coat = Color::new(0.90, 0.68, 0.16, 1.0);
+                        look.trim = Color::new(1.0, 0.95, 0.80, 1.0);
+                        look.scarf = Color::new(0.75, 0.15, 0.25, 1.0);
+                    }
                     let queued = matches!(sv.state, SState::Walking | SState::Queue);
                     let frozen = if sv.warmth <= 0.0 { 1.0 } else { 0.0 };
                     let shiver = if queued { (1.0 - sv.warmth).max(if g.cold { 0.6 } else { 0.25 }) } else { 0.0 };
@@ -1153,6 +1187,9 @@ impl Renderer {
                         axe: 0,
                     };
                     art::person(sp, s, &look, &pose);
+                    if sv.vip {
+                        art::crown(sp + vec2(0.0, -44.0 * s), s);
+                    }
                 }
                 D::Worker(i) => {
                     let w = &g.workers[i];
@@ -1257,6 +1294,43 @@ impl Renderer {
                     let sp = self.w2s(tent_pos(i));
                     let cols = [Color::new(0.85, 0.45, 0.30, 1.0), Color::new(0.35, 0.55, 0.75, 1.0), Color::new(0.80, 0.70, 0.35, 1.0), Color::new(0.55, 0.65, 0.40, 1.0)];
                     art::tent(sp, s, cols[i % 4], (i as u32) * 3 < g.residents, t);
+                }
+                D::Hero(i) => {
+                    let p = HEROES[i].pos;
+                    let sp = self.w2s(p);
+                    let (look, tool) = hero_look(i);
+                    let busy = (t * 0.7 + i as f32).sin() > 0.3;
+                    let pose = Pose {
+                        walk_t: t * 3.0,
+                        moving: false,
+                        face: if p.x > 0.0 { -1.0 } else { 1.0 },
+                        frozen: 0.0,
+                        shiver: 0.0,
+                        carrying: false,
+                        swing: if busy && tool != Tool::None { ((t * 1.6).fract() * 1.2).min(1.0) } else { 0.0 },
+                        swing_dir: vec2(if p.x > 0.0 { -1.0 } else { 1.0 }, 0.3),
+                        tool,
+                        happy: 0.0,
+                        hurt: 0.0,
+                        t: t + i as f32,
+                        boots: 2,
+                        axe: 1,
+                    };
+                    gfx::soft(sp, 26.0 * s, 9.0 * s, Color::new(1.0, 0.85, 0.35, 0.25));
+                    art::person(sp, s * 1.1, &look, &pose);
+                }
+                D::Orb(i) => {
+                    let o = &g.orbs[i];
+                    let sp = self.w2s(o.pos);
+                    let blink = o.t > 38.0 && (t * 10.0).sin() > 0.0;
+                    if !blink {
+                        art::orb(sp, s, o.kind, t + i as f32);
+                    }
+                }
+                D::Stake(k) => {
+                    let a = k as f32 / 12.0 * std::f32::consts::TAU;
+                    let p = TRAP + vec2(a.cos() * 118.0, a.sin() * 56.0);
+                    art::stake(self.w2s(p), s);
                 }
                 D::Pet => {
                     if let Some(pet) = &g.pet {
@@ -1512,6 +1586,31 @@ impl Renderer {
         }
         gfx::flush_glows();
 
+        // hero nameplates
+        for i in 0..HEROES.len() {
+            if g.heroes[i] == 0 {
+                continue;
+            }
+            let sp = self.w2s(HEROES[i].pos);
+            if !self.on_screen(sp, 60.0) {
+                continue;
+            }
+            let y = sp.y - 64.0 * s;
+            let name = HEROES[i].name;
+            let w = self.text_width(name, 11.0 * ts) + 18.0 * ts + 9.0 * ts * g.heroes[i] as f32;
+            gfx::rrect(sp.x - w / 2.0, y - 10.0 * ts, w, 20.0 * ts, 10.0 * ts, Color::new(0.16, 0.22, 0.45, 0.85), Color::new(0.07, 0.10, 0.25, 0.85));
+            self.text(name, sp.x - w / 2.0 + 8.0 * ts, y, 11.0 * ts, art::GOLD_LIGHT, 0.0, false);
+            for k in 0..g.heroes[i] {
+                art::star_icon(vec2(sp.x + w / 2.0 - 8.0 * ts - k as f32 * 9.0 * ts, y), 4.2 * ts, art::GOLD);
+            }
+        }
+        if g.hearth.level >= 3 {
+            let sp = self.w2s(TRAP + vec2(0.0, 75.0));
+            if self.on_screen(sp, 40.0) {
+                let label = if g.hunt.active > 0.0 { "BEAR HUNT!" } else { "Bear Trap" };
+                self.text(label, sp.x, sp.y, 12.0 * ts, if g.hunt.active > 0.0 { Color::new(1.0, 0.5, 0.4, 1.0) } else { Color::new(0.9, 0.85, 0.8, 1.0) }, 0.5, true);
+            }
+        }
         // ice fishing holes: label and catch progress
         for i in 0..LAKES.len() {
             let hp = hole_pos(i);
@@ -1738,11 +1837,18 @@ impl Renderer {
             gfx::flush_glows();
         }
         self.text(&coins, pad + 38.0 * u, top + 19.0 * u, 22.0 * u * bump, WHITE, 0.0, true);
+        // stars pill under the coins
+        let stars = fmt_num(g.stars);
+        let sw2 = self.text_width(&stars, 16.0 * u) + 42.0 * u;
+        pill(pad + 4.0 * u, top + 44.0 * u, sw2, 26.0 * u);
+        art::star_icon(vec2(pad + 18.0 * u, top + 57.0 * u), 9.0 * u, art::GOLD);
+        self.text(&stars, pad + 31.0 * u, top + 57.0 * u, 16.0 * u, Color::new(1.0, 0.95, 0.7, 1.0), 0.0, true);
         if g.camp > 0 {
             let label = format!("CAMP {}", roman(g.camp + 1));
             let w = self.text_width(&label, 12.0 * u) + 18.0 * u;
-            gfx::rrect(pad + 6.0 * u, top + 42.0 * u, w, 20.0 * u, 10.0 * u, Color::new(0.55, 0.78, 1.0, 0.95), Color::new(0.25, 0.45, 0.85, 0.95));
-            self.text(&label, pad + 6.0 * u + w / 2.0, top + 52.0 * u, 12.0 * u, WHITE, 0.5, true);
+            let bx = pad + 10.0 * u + sw2;
+            gfx::rrect(bx, top + 47.0 * u, w, 20.0 * u, 10.0 * u, Color::new(0.55, 0.78, 1.0, 0.95), Color::new(0.25, 0.45, 0.85, 0.95));
+            self.text(&label, bx + w / 2.0, top + 57.0 * u, 12.0 * u, WHITE, 0.5, true);
         }
         // quests
         if !g.quests.is_empty() {
@@ -1815,8 +1921,46 @@ impl Renderer {
         let fcol = if low { Color::new(0.95, 0.3 + 0.2 * (t * 8.0).sin().abs(), 0.25, 1.0) } else { Color::new(1.0, 0.48, 0.14, 1.0) };
         self.text("fuel", px + 36.0 * u, top + 27.0 * u, 11.0 * u, Color::new(0.85, 0.9, 1.0, 1.0), 0.0, false);
         bar(bx, top + 21.5 * u, bw, 10.0 * u, ff, fcol);
+        // active boosts as chips under the hearth panel
+        let mut cx = px + pw;
+        for k in Boost::ALL.iter().rev() {
+            let left = g.boosts[k.idx()];
+            if left <= 0.0 {
+                continue;
+            }
+            let label = format!("{}", left.ceil() as u32);
+            let w = self.text_width(&label, 12.0 * u) + 34.0 * u;
+            cx -= w + 4.0 * u;
+            let col = art::boost_color(*k);
+            gfx::rrect(cx, top + 44.0 * u, w, 24.0 * u, 12.0 * u, art::lighten(col, 0.1), art::darken(col, 0.6));
+            art::boost_icon(*k, vec2(cx + 13.0 * u, top + 56.0 * u), 8.0 * u);
+            self.text(&label, cx + 25.0 * u, top + 56.0 * u, 12.0 * u, WHITE, 0.0, true);
+        }
         if g.blizzard.active > 0.0 {
-            self.text("BLIZZARD x3", px + pw / 2.0, top + 50.0 * u, 13.0 * u, Color::new(0.75, 0.9, 1.0, 1.0), 0.5, true);
+            self.text("BLIZZARD x3", px + pw / 2.0, top + 80.0 * u, 13.0 * u, Color::new(0.75, 0.9, 1.0, 1.0), 0.5, true);
+        }
+        // bear hunt panel above the joystick
+        if g.hunt.active > 0.0 {
+            let w = (270.0 * u).min(self.sw - 20.0 * u);
+            let x = self.sw / 2.0 - w / 2.0;
+            let y = self.sh - 350.0 * u;
+            gfx::rrect(x - 2.0 * u, y - 2.0 * u, w + 4.0 * u, 58.0 * u, 14.0 * u, Color::new(1.0, 0.45, 0.3, 0.95), Color::new(0.7, 0.15, 0.1, 0.95));
+            gfx::rrect(x, y, w, 54.0 * u, 12.0 * u, Color::new(0.25, 0.10, 0.12, 0.95), Color::new(0.12, 0.05, 0.06, 0.95));
+            let secs = g.hunt.active.ceil() as u32;
+            self.text(&format!("BEAR HUNT  0:{secs:02}"), x + 12.0 * u, y + 15.0 * u, 15.0 * u, Color::new(1.0, 0.75, 0.6, 1.0), 0.0, true);
+            let tier = g.hunt_tier();
+            for k in 0..4 {
+                let c = if k < tier { art::GOLD } else { Color::new(0.4, 0.35, 0.35, 1.0) };
+                art::star_icon(vec2(x + w - 14.0 * u - (3 - k) as f32 * 18.0 * u, y + 15.0 * u), 7.0 * u, c);
+            }
+            let bx = x + 12.0 * u;
+            let bw = w - 24.0 * u;
+            let frac = (g.hunt.dmg / g.hunt.max.max(1.0)).min(1.0);
+            bar(bx, y + 31.0 * u, bw, 12.0 * u, frac, Color::new(1.0, 0.45, 0.2, 1.0));
+            for tq in HUNT_TIERS.iter().take(3) {
+                let tx = bx + bw * tq;
+                gfx::rect(tx - 1.0 * u, y + 29.0 * u, 2.0 * u, 16.0 * u, Color::new(1.0, 1.0, 1.0, 0.8));
+            }
         }
 
         // objective
@@ -1996,6 +2140,19 @@ pub fn button(r: &Renderer, rect: Rect, label: &str, col: Color, pressed: Option
     gfx::rrect(rect.x + 4.0 * u, rect.y + dy + 3.0 * u, rect.w - 8.0 * u, rect.h * 0.42, rad * 0.8, Color::new(1.0, 1.0, 1.0, 0.28), Color::new(1.0, 1.0, 1.0, 0.04));
     r.text(label, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0 + dy, 19.0 * u, WHITE, 0.5, true);
     pressed.is_some_and(|p| rect.contains(p))
+}
+
+pub fn hero_look(i: usize) -> (Look, Tool) {
+    let skin = [Color::new(1.0, 0.84, 0.72, 1.0), Color::new(0.78, 0.56, 0.40, 1.0), Color::new(0.95, 0.76, 0.60, 1.0), Color::new(0.62, 0.43, 0.30, 1.0), Color::new(1.0, 0.86, 0.74, 1.0), Color::new(0.86, 0.64, 0.48, 1.0)][i % 6];
+    let (coat, scarf, hat, tool) = match i {
+        H_COOK => (Color::new(0.95, 0.95, 0.97, 1.0), Color::new(0.85, 0.20, 0.20, 1.0), Color::new(1.0, 1.0, 1.0, 1.0), Tool::None),
+        H_TRADER => (Color::new(0.20, 0.50, 0.35, 1.0), Color::new(1.0, 0.80, 0.25, 1.0), Color::new(0.75, 0.55, 0.20, 1.0), Tool::None),
+        H_STOKER => (Color::new(0.75, 0.38, 0.15, 1.0), Color::new(0.25, 0.22, 0.22, 1.0), Color::new(0.30, 0.28, 0.28, 1.0), Tool::Pick),
+        H_WOODSMAN => (Color::new(0.70, 0.16, 0.16, 1.0), Color::new(0.20, 0.20, 0.25, 1.0), Color::new(0.15, 0.35, 0.20, 1.0), Tool::Axe),
+        H_TRACKER => (Color::new(0.18, 0.48, 0.55, 1.0), Color::new(0.95, 0.95, 1.0, 1.0), Color::new(0.85, 0.85, 0.90, 1.0), Tool::Bow),
+        _ => (Color::new(0.18, 0.22, 0.45, 1.0), Color::new(0.85, 0.70, 0.30, 1.0), Color::new(0.85, 0.70, 0.30, 1.0), Tool::None),
+    };
+    (Look { coat, trim: Color::new(0.97, 0.94, 0.88, 1.0), hat, skin, scarf }, tool)
 }
 
 pub fn worker_look(k: WKind) -> (Look, Tool) {

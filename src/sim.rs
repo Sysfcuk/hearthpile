@@ -157,6 +157,117 @@ pub fn hole_pos(i: usize) -> Vec2 {
     vec2(LAKES[i].0, LAKES[i].1)
 }
 
+// ───────────────────────────── heroes ─────────────────────────────
+
+pub const H_COOK: usize = 0;
+pub const H_TRADER: usize = 1;
+pub const H_STOKER: usize = 2;
+pub const H_WOODSMAN: usize = 3;
+pub const H_TRACKER: usize = 4;
+pub const H_QUARTER: usize = 5;
+pub const HERO_MAX: u8 = 5;
+
+pub struct HeroDef {
+    pub name: &'static str,
+    pub title: &'static str,
+    /// Where they stand in camp.
+    pub pos: Vec2,
+    pub recruit: u64,
+}
+
+pub const HEROES: [HeroDef; 6] = [
+    HeroDef { name: "Greta", title: "Camp Cook", pos: vec2(-305.0, 75.0), recruit: 12 },
+    HeroDef { name: "Pip", title: "Trader", pos: vec2(290.0, -40.0), recruit: 15 },
+    HeroDef { name: "Sven", title: "Stoker", pos: vec2(-80.0, -60.0), recruit: 15 },
+    HeroDef { name: "Juno", title: "Woodsman", pos: vec2(-470.0, 235.0), recruit: 20 },
+    HeroDef { name: "Nadia", title: "Tracker", pos: vec2(95.0, -215.0), recruit: 20 },
+    HeroDef { name: "Bram", title: "Quartermaster", pos: vec2(205.0, 215.0), recruit: 25 },
+];
+
+/// Short description of a hero's bonus at a level.
+pub fn hero_effect(i: usize, lv: u8) -> String {
+    let l = lv.max(1) as u32;
+    match i {
+        H_COOK => format!("Grills cook {}% faster", 15 * l),
+        H_TRADER => format!("Meat sells for +{}%", 8 * l),
+        H_STOKER => format!("Hearth burns {}% less fuel", 6 * l),
+        H_WOODSMAN => format!("{}% chance of bonus wood/ore", 12 * l),
+        H_TRACKER => format!("Rescues & crates +{}% more often", 20 * l),
+        _ => format!("Rent +{}%, offline +{}%", 12 * l, 25 * l),
+    }
+}
+
+// ───────────────────────────── boosts & events ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Boost {
+    Speed,
+    Magnet,
+    Gold,
+}
+impl Boost {
+    pub const ALL: [Boost; 3] = [Boost::Speed, Boost::Magnet, Boost::Gold];
+    pub fn idx(self) -> usize {
+        self as usize
+    }
+    pub fn duration(self) -> f32 {
+        match self {
+            Boost::Speed => 25.0,
+            Boost::Magnet => 25.0,
+            Boost::Gold => 30.0,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Boost::Speed => "SPEED BOOST",
+            Boost::Magnet => "MAGNET",
+            Boost::Gold => "DOUBLE COINS",
+        }
+    }
+}
+
+/// A floating power-up you walk into.
+pub struct Orb {
+    pub pos: Vec2,
+    pub kind: Boost,
+    pub t: f32,
+}
+
+/// Where the Bear Hunt takes place.
+pub const TRAP: Vec2 = vec2(430.0, -430.0);
+pub const HUNT_LEN: f32 = 60.0;
+/// Damage fractions for reward tiers 1-4.
+pub const HUNT_TIERS: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
+
+pub struct Hunt {
+    /// Countdown to the next hunt (while idle).
+    pub t: f32,
+    /// Time left in the current hunt (0 = idle).
+    pub active: f32,
+    pub warned: bool,
+    pub dmg: f32,
+    pub max: f32,
+    pub bear: Option<usize>,
+}
+
+/// Daily login calendar rewards (7-day streak).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DailyReward {
+    Coins(u64),
+    Stars(u64),
+    BoostAll(f32),
+    Combo(u64, u64),
+}
+pub const DAILY: [DailyReward; 7] = [
+    DailyReward::Coins(30),
+    DailyReward::Stars(5),
+    DailyReward::BoostAll(120.0),
+    DailyReward::Coins(80),
+    DailyReward::Stars(10),
+    DailyReward::BoostAll(180.0),
+    DailyReward::Combo(25, 150),
+];
+
 /// The husky pup: follows you and fetches loose items.
 pub struct Pet {
     pub pos: Vec2,
@@ -208,6 +319,8 @@ pub enum Beast {
     Boss,
     Moose,
     Yeti,
+    /// The Bear Hunt event's raging bear (hp set by the event).
+    Raging,
 }
 
 impl Beast {
@@ -223,6 +336,7 @@ impl Beast {
             Beast::Boss => 320.0,
             Beast::Moose => 22.0,
             Beast::Yeti => 650.0,
+            Beast::Raging => 400.0,
         }
     }
     pub fn meat(self) -> u32 {
@@ -234,6 +348,7 @@ impl Beast {
             Beast::Boss => 300,
             Beast::Moose => 22,
             Beast::Yeti => 450,
+            Beast::Raging => 40,
         }
     }
     pub fn speed(self) -> f32 {
@@ -245,6 +360,7 @@ impl Beast {
             Beast::Boss => 35.0,
             Beast::Moose => 52.0,
             Beast::Yeti => 32.0,
+            Beast::Raging => 62.0,
         }
     }
     pub fn radius(self) -> f32 {
@@ -256,13 +372,14 @@ impl Beast {
             Beast::Boss => 62.0,
             Beast::Moose => 28.0,
             Beast::Yeti => 66.0,
+            Beast::Raging => 44.0,
         }
     }
     /// Reach of a swipe (beyond body radius + player radius).
     pub fn reach(self) -> f32 {
         match self {
             Beast::Boss | Beast::Yeti => 36.0,
-            Beast::Bear | Beast::Moose => 22.0,
+            Beast::Bear | Beast::Moose | Beast::Raging => 24.0,
             _ => 16.0,
         }
     }
@@ -274,12 +391,14 @@ impl Beast {
             Beast::Boss => 25,
             Beast::Moose => 4,
             Beast::Yeti => 30,
+            Beast::Raging => 6,
             _ => 0,
         }
     }
 }
 
 pub struct Animal {
+    pub max_hp: f32,
     pub kind: Beast,
     pub pos: Vec2,
     pub vel: Vec2,
@@ -536,6 +655,8 @@ pub struct Survivor {
     pub face: f32,
     pub gone: bool,
     pub frozen_once: bool,
+    /// VIPs wear gold, want more and pay triple.
+    pub vip: bool,
 }
 
 pub struct Worker {
@@ -785,6 +906,18 @@ pub struct Game {
     pub crate_t: f32,
     pub quests: Vec<Quest>,
     pub pet: Option<Pet>,
+    /// Second currency, earned from goals and events; spent on heroes.
+    pub stars: u64,
+    /// Hero levels (0 = not recruited).
+    pub heroes: [u8; 6],
+    pub orbs: Vec<Orb>,
+    pub orb_t: f32,
+    /// Seconds left on each boost (indexed by Boost::idx).
+    pub boosts: [f32; 3],
+    pub hunt: Hunt,
+    /// Last calendar day a daily gift was claimed, and the streak (1-7).
+    pub daily_day: i64,
+    pub daily_streak: u8,
     /// Fishing progress (0..1) per lake hole.
     pub fishing: [f32; 4],
     step_acc: f32,
@@ -835,6 +968,7 @@ impl Game {
             for _ in 0..n {
                 let pos = rng.in_rect(area);
                 animals.push(Animal {
+                    max_hp: kind.hp(),
                     kind,
                     pos,
                     vel: Vec2::ZERO,
@@ -929,6 +1063,14 @@ impl Game {
             crate_t: 60.0,
             quests: Vec::new(),
             pet: None,
+            stars: 0,
+            heroes: [0; 6],
+            orbs: Vec::new(),
+            orb_t: 70.0,
+            boosts: [0.0; 3],
+            hunt: Hunt { t: 240.0, active: 0.0, warned: false, dmg: 0.0, max: 1.0, bear: None },
+            daily_day: 0,
+            daily_streak: 0,
             fishing: [0.0; 4],
             step_acc: 0.0,
         }
@@ -939,16 +1081,87 @@ impl Game {
         PACK[self.pack_lv]
     }
     pub fn speed(&self) -> f32 {
-        SPEED[self.boots_lv]
+        SPEED[self.boots_lv] * if self.boosts[Boost::Speed.idx()] > 0.0 { 1.5 } else { 1.0 }
+    }
+    pub fn magnet(&self) -> f32 {
+        if self.boosts[Boost::Magnet.idx()] > 0.0 { 240.0 } else { 75.0 }
+    }
+    pub fn hero(&self, i: usize) -> f32 {
+        self.heroes[i] as f32
+    }
+    /// Stars needed to recruit (level 0) or level up a hero; None at max.
+    pub fn hero_cost(&self, i: usize) -> Option<u64> {
+        let lv = self.heroes[i];
+        if lv == 0 {
+            Some(HEROES[i].recruit)
+        } else if lv < HERO_MAX {
+            Some(10 + 15 * (lv as u64 - 1) * lv as u64)
+        } else {
+            None
+        }
+    }
+    pub fn upgrade_hero(&mut self, i: usize) -> bool {
+        let Some(cost) = self.hero_cost(i) else { return false };
+        if self.stars < cost {
+            return false;
+        }
+        self.stars -= cost;
+        self.heroes[i] += 1;
+        let h = &HEROES[i];
+        let title = if self.heroes[i] == 1 { format!("{} JOINS!", h.name.to_uppercase()) } else { format!("{} LEVEL {}", h.name.to_uppercase(), self.heroes[i]) };
+        self.fx.push(Fx::Toast(title, hero_effect(i, self.heroes[i])));
+        self.fx.push(Fx::Ring(h.pos, Color::new(1.0, 0.85, 0.3, 1.0)));
+        self.fx.push(Fx::Vibrate(120));
+        self.snd(Snd::Level);
+        true
+    }
+    pub fn daily_claimable(&self, today: i64) -> bool {
+        today > self.daily_day
+    }
+    /// Which calendar slot (0-6) today's claim would give.
+    pub fn daily_index(&self, today: i64) -> usize {
+        if today == self.daily_day + 1 { self.daily_streak as usize % 7 } else { 0 }
+    }
+    pub fn claim_daily(&mut self, today: i64) -> Option<usize> {
+        if !self.daily_claimable(today) {
+            return None;
+        }
+        let idx = self.daily_index(today);
+        let price = self.price().max(3);
+        let p = self.player.pos;
+        match DAILY[idx] {
+            DailyReward::Coins(k) => {
+                self.coins += k * price;
+                self.fx.push(Fx::CoinBurst(p, 20));
+            }
+            DailyReward::Stars(n) => self.stars += n,
+            DailyReward::BoostAll(secs) => {
+                for b in &mut self.boosts {
+                    *b = b.max(secs);
+                }
+            }
+            DailyReward::Combo(st, k) => {
+                self.stars += st;
+                self.coins += k * price;
+                self.fx.push(Fx::CoinBurst(p, 30));
+            }
+        }
+        self.daily_streak = (idx + 1) as u8;
+        self.daily_day = today;
+        self.snd(Snd::Quest);
+        self.fx.push(Fx::Vibrate(100));
+        Some(idx)
     }
     pub fn worker_cap(&self) -> usize {
         8 + 2 * self.hearth.level as usize
     }
     pub fn cook_time(&self) -> f32 {
-        1.1 / (1.0 + 0.15 * (self.hearth.level as f32 - 1.0))
+        1.1 / (1.0 + 0.15 * (self.hearth.level as f32 - 1.0)) / (1.0 + 0.15 * self.hero(H_COOK))
     }
     pub fn price(&self) -> u64 {
-        price(self.hearth.level) * (2 + self.camp as u64) / 2
+        let base = price(self.hearth.level) * (2 + self.camp as u64) / 2;
+        let traded = (base as f32 * (1.0 + 0.08 * self.hero(H_TRADER))).round() as u64;
+        traded * if self.boosts[Boost::Gold.idx()] > 0.0 { 2 } else { 1 }
     }
     /// Pad cost (Journey North gets pricier every camp).
     pub fn pad_cost(&self, i: usize) -> u64 {
@@ -967,7 +1180,7 @@ impl Game {
             };
         }
         // a modest fraction of active play, so coming back feels like a gift, not a skip
-        (rent + work * p) * 0.08
+        (rent + work * p) * 0.08 * (1.0 + 0.25 * self.hero(H_QUARTER) as f64)
     }
     /// A brand-new game in the same world, `camp` generations in.
     pub fn new_camp(seed: u64, camp: u32) -> Game {
@@ -1001,6 +1214,7 @@ impl Game {
                 face: -1.0,
                 gone: false,
                 frozen_once: false,
+                vip: false,
             });
         }
         self.spawn_t = 12.0;
@@ -1069,6 +1283,150 @@ impl Game {
         self.update_quests(dt);
         self.update_fishing(dt);
         self.update_pet(dt);
+        self.update_orbs(dt);
+        self.update_hunt(dt);
+    }
+
+    fn update_orbs(&mut self, dt: f32) {
+        for b in &mut self.boosts {
+            *b = (*b - dt).max(0.0);
+        }
+        if self.hearth.level >= 2 && self.tut.bought {
+            self.orb_t -= dt;
+            if self.orb_t <= 0.0 {
+                self.orb_t = self.rng.range(70.0, 110.0);
+                if self.orbs.len() < 2 {
+                    for _ in 0..20 {
+                        let p = self.player.pos + self.rng.dir() * self.rng.range(200.0, 420.0);
+                        if self.in_unlocked(p) && !on_lake(p, 10.0) && p.distance(HEARTH) > 90.0 {
+                            let kind = Boost::ALL[self.rng.int(3) as usize];
+                            self.orbs.push(Orb { pos: p, kind, t: 0.0 });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let ppos = self.player.pos;
+        let mut picked: Vec<(Boost, Vec2)> = Vec::new();
+        self.orbs.retain_mut(|o| {
+            o.t += dt;
+            if o.pos.distance(ppos) < 36.0 {
+                picked.push((o.kind, o.pos));
+                return false;
+            }
+            o.t < 45.0
+        });
+        for (k, p) in picked {
+            self.boosts[k.idx()] = self.boosts[k.idx()].max(k.duration());
+            self.snd(Snd::Unlock);
+            self.fx.push(Fx::Ring(p, Color::new(0.5, 0.9, 1.0, 1.0)));
+            self.fx.push(Fx::Text(p + vec2(0.0, -60.0), format!("{}!", k.label()), Color::new(0.6, 0.95, 1.0, 1.0)));
+            self.fx.push(Fx::Vibrate(60));
+        }
+    }
+
+    fn update_hunt(&mut self, dt: f32) {
+        if self.hearth.level < 3 || !self.tut.bought {
+            return;
+        }
+        if self.hunt.active > 0.0 {
+            self.hunt.active -= dt;
+            let dead = self.hunt.bear.is_some_and(|b| !self.animals[b].alive);
+            if self.hunt.active <= 0.0 || dead {
+                self.finish_hunt();
+            }
+            return;
+        }
+        self.hunt.t -= dt;
+        if self.hunt.t < 15.0 && !self.hunt.warned {
+            self.hunt.warned = true;
+            self.fx.push(Fx::Toast("BEAR HUNT SOON".into(), "A raging bear is coming to the trap!".into()));
+            self.snd(Snd::Roar);
+        }
+        if self.hunt.t <= 0.0 {
+            self.start_hunt();
+        }
+    }
+
+    /// Hit points scale with your damage output so every hunt is a race.
+    pub fn hunt_hp(&self) -> f32 {
+        let hunters = self.workers.iter().filter(|w| w.kind == WKind::Hunter).count() as f32;
+        let dps = AXE_DMG[self.axe_lv] as f32 / SWING[self.axe_lv] + hunters * 1.5 / 0.6;
+        (dps * 48.0).max(60.0)
+    }
+
+    pub fn start_hunt(&mut self) {
+        let hp = self.hunt_hp();
+        let area = Rect::new(TRAP.x - 110.0, TRAP.y - 110.0, 220.0, 220.0);
+        let animal = Animal {
+            max_hp: hp,
+            kind: Beast::Raging,
+            pos: TRAP,
+            vel: Vec2::ZERO,
+            hp,
+            alive: true,
+            flash: 0.0,
+            wander_t: 0.0,
+            swipe_cd: 2.0,
+            swipe_anim: 0.0,
+            face: -1.0,
+            area,
+            respawn: f32::INFINITY,
+            walk_t: 0.0,
+            windup: 0.0,
+            windup_max: 1.0,
+            attack: 0,
+            slam_cd: 99.0,
+        };
+        let idx = match self.hunt.bear {
+            Some(b) => {
+                self.animals[b] = animal;
+                b
+            }
+            None => {
+                self.animals.push(animal);
+                self.animals.len() - 1
+            }
+        };
+        self.hunt.bear = Some(idx);
+        self.hunt.active = HUNT_LEN;
+        self.hunt.dmg = 0.0;
+        self.hunt.max = hp;
+        self.fx.push(Fx::Toast("BEAR HUNT!".into(), "Hit the Raging Bear before time runs out".into()));
+        self.fx.push(Fx::Shake(0.4));
+        self.snd(Snd::Roar);
+    }
+
+    pub fn hunt_tier(&self) -> usize {
+        let f = self.hunt.dmg / self.hunt.max.max(1.0);
+        HUNT_TIERS.iter().filter(|t| f >= **t - 0.001).count()
+    }
+
+    fn finish_hunt(&mut self) {
+        let tier = self.hunt_tier();
+        if let Some(b) = self.hunt.bear {
+            let a = &mut self.animals[b];
+            if a.alive {
+                a.alive = false;
+                self.fx.push(Fx::Puff(a.pos, Color::new(0.9, 0.95, 1.0, 1.0), 18));
+            }
+            a.respawn = f32::INFINITY;
+        }
+        self.hunt.active = 0.0;
+        self.hunt.warned = false;
+        self.hunt.t = self.rng.range(540.0, 660.0);
+        if tier == 0 {
+            self.fx.push(Fx::Toast("THE BEAR ESCAPED".into(), "Deal more damage next time".into()));
+            return;
+        }
+        let stars = [1u64, 3, 6, 10][tier - 1];
+        let coins = self.price() * [20u64, 50, 100, 200][tier - 1];
+        self.stars += stars;
+        self.coins += coins;
+        self.fx.push(Fx::Toast(format!("BEAR HUNT: TIER {tier}!"), format!("+{coins} coins and +{stars} stars")));
+        self.fx.push(Fx::CoinBurst(self.player.pos, 24));
+        self.snd(Snd::Quest);
     }
 
     fn update_fishing(&mut self, dt: f32) {
@@ -1195,7 +1553,7 @@ impl Game {
 
     fn update_strangers(&mut self, dt: f32) {
         if self.tut.bought {
-            self.stranger_t -= dt;
+            self.stranger_t -= dt * (1.0 + 0.2 * self.hero(H_TRACKER));
             if self.stranger_t <= 0.0 {
                 self.stranger_t = self.rng.range(35.0, 65.0);
                 let frozen = self.strangers.iter().filter(|s| s.state == StrState::Frozen).count();
@@ -1252,7 +1610,8 @@ impl Game {
                     if s.pos.distance(HEARTH) < wr {
                         s.state = StrState::Home;
                         s.t = 0.0;
-                        let reward = price * 12;
+                        let reward = ((price * 12) as f32 * (1.0 + 0.15 * self.heroes[H_TRACKER] as f32)) as u64;
+                        self.stars += 1;
                         self.coin_pile += reward;
                         self.stats.coins_earned += reward;
                         self.stats.rescued += 1;
@@ -1294,7 +1653,7 @@ impl Game {
 
     fn update_crates(&mut self, dt: f32) {
         if self.hearth.level >= 2 {
-            self.crate_t -= dt;
+            self.crate_t -= dt * (1.0 + 0.2 * self.hero(H_TRACKER));
             if self.crate_t <= 0.0 {
                 self.crate_t = self.rng.range(80.0, 140.0);
                 if self.crates.len() < 2 {
@@ -1323,7 +1682,8 @@ impl Game {
                 if ppos.distance(c.pos) < 48.0 {
                     c.opened = true;
                     let p = c.pos;
-                    let reward = price * 25;
+                    let reward = ((price * 25) as f32 * (1.0 + 0.15 * self.heroes[H_TRACKER] as f32)) as u64;
+                    self.stars += 2;
                     self.coins += reward;
                     self.stats.coins_earned += reward;
                     self.stats.crates += 1;
@@ -1422,6 +1782,7 @@ impl Game {
                 let reward = self.quests[i].reward;
                 self.coins += reward;
                 self.stats.quests += 1;
+                self.stars += 2 + self.hearth.level as u64 / 4;
                 let p = self.player.pos;
                 self.sounds.push(Snd::Quest);
                 self.fx.push(Fx::CoinBurst(p, 14));
@@ -1579,7 +1940,12 @@ impl Game {
         n.hp -= d;
         n.shake = 1.0;
         let item = n.kind.item();
-        let count = d as u32 * n.kind.per_hp();
+        let mut count = d as u32 * n.kind.per_hp();
+        let wood_lv = self.heroes[H_WOODSMAN] as f32;
+        if wood_lv > 0.0 && self.rng.f() < 0.12 * wood_lv {
+            count += 1;
+        }
+        let n = &mut self.nodes[i];
         let pos = n.pos;
         let dead = n.hp <= 0;
         if dead {
@@ -1597,6 +1963,9 @@ impl Game {
     }
 
     pub fn hit_animal(&mut self, i: usize, dmg: f32, from: Vec2) {
+        if self.animals[i].kind == Beast::Raging {
+            self.hunt.dmg += dmg.min(self.animals[i].hp.max(0.0));
+        }
         let a = &mut self.animals[i];
         a.hp -= dmg;
         a.flash = 1.0;
@@ -1613,6 +1982,7 @@ impl Game {
             a.respawn = match kind {
                 Beast::Boss => 240.0,
                 Beast::Yeti => 300.0,
+                Beast::Raging => f32::INFINITY,
                 Beast::Bear | Beast::Moose => 30.0,
                 _ => 12.0,
             };
@@ -1623,6 +1993,7 @@ impl Game {
             self.stats.kills += 1;
             if kind.is_boss() {
                 self.stats.boss_kills += 1;
+                self.stars += if kind == Beast::Yeti { 12 } else { 8 };
                 if kind == Beast::Yeti {
                     self.fx.push(Fx::Toast("THE YETI FALLS!".into(), "Crystals and a mountain of meat!".into()));
                     for _ in 0..24 {
@@ -1683,6 +2054,7 @@ impl Game {
 
     fn update_pickups(&mut self, dt: f32) {
         let cap = self.cap();
+        let magnet = self.magnet();
         let mut inbound = self.inbound_player();
         let ppos = self.player.pos;
         let mut i = 0;
@@ -1708,7 +2080,7 @@ impl Game {
                 continue;
             }
             // player magnet
-            if pk.delay <= 0.0 && pk.pos.distance(ppos) < 75.0 && self.player.stack.len() + inbound < cap {
+            if pk.delay <= 0.0 && pk.pos.distance(ppos) < magnet && self.player.stack.len() + inbound < cap {
                 let it = pk.item;
                 let from = pk.pos;
                 let from_h = pk.z;
@@ -1841,6 +2213,7 @@ impl Game {
             self.hearth.xp -= need;
             self.hearth.level += 1;
             let lv = self.hearth.level;
+            self.stars += lv as u64;
             self.hearth.fuel = fuel_cap(lv);
             self.snd(Snd::Level);
             self.fx.push(Fx::Ring(HEARTH, Color::new(1.0, 0.7, 0.2, 1.0)));
@@ -1970,7 +2343,8 @@ impl Game {
         let mul = if self.blizzard.active > 0.0 { 3.0 } else { 1.0 };
         let was = self.hearth.fuel > 0.0;
         let colder = 1.0 + 0.12 * self.camp as f32;
-        self.hearth.fuel = (self.hearth.fuel - burn_rate(self.hearth.level) * mul * colder * dt).max(0.0);
+        let stoked = 1.0 - 0.06 * self.hero(H_STOKER);
+        self.hearth.fuel = (self.hearth.fuel - burn_rate(self.hearth.level) * mul * colder * stoked * dt).max(0.0);
         self.cold = self.hearth.fuel <= 0.0;
         if was && self.cold {
             self.fx.push(Fx::Toast("THE HEARTH WENT OUT!".into(), "Survivors are freezing - bring logs!".into()));
@@ -2008,7 +2382,8 @@ impl Game {
                 if self.queue_len() >= max_q {
                     break;
                 }
-                let want = 1 + self.rng.int(1 + lv as u32 / 2);
+                let vip = lv >= 2 && self.rng.f() < 0.12;
+                let want = 1 + self.rng.int(1 + lv as u32 / 2) + if vip { 2 } else { 0 };
                 let coat = self.rng.int(6) as u8;
                 self.survivors.push(Survivor {
                     pos: vec2(830.0 + k as f32 * 30.0, QUEUE0.y + self.rng.range(-20.0, 20.0)),
@@ -2023,6 +2398,7 @@ impl Game {
                     face: -1.0,
                     gone: false,
                     frozen_once: false,
+                    vip,
                 });
             }
         }
@@ -2080,8 +2456,9 @@ impl Game {
                         s.t = 0.0;
                         self.counter_meat -= 1;
                         s.got += 1;
-                        self.coin_pile += price;
-                        self.stats.coins_earned += price;
+                        let pay = if s.vip { price * 3 } else { price };
+                        self.coin_pile += pay;
+                        self.stats.coins_earned += pay;
                         self.flyers.push(Flyer { item: Some(Item::Cooked), from: COUNTER, from_h: 26.0, to: FlyTo::At(s.pos, 30.0), t: 0.0, dur: 0.22 });
                         if self.flyers.len() < 500 {
                             self.flyers.push(Flyer { item: None, from: s.pos, from_h: 30.0, to: FlyTo::At(COIN_PILE, 4.0), t: 0.0, dur: 0.35 });
@@ -2093,7 +2470,12 @@ impl Game {
                             self.tut.served = true;
                             let p = s.pos;
                             self.sounds.push(Snd::Coin);
-                            self.fx.push(Fx::Text(p + vec2(0.0, -50.0), format!("+{}", price * s.want as u64), Color::new(1.0, 0.85, 0.2, 1.0)));
+                            let total = price * s.want as u64 * if s.vip { 3 } else { 1 };
+                            let label = if s.vip { format!("VIP +{total}") } else { format!("+{total}") };
+                            self.fx.push(Fx::Text(p + vec2(0.0, -50.0), label, Color::new(1.0, 0.85, 0.2, 1.0)));
+                            if s.vip {
+                                self.stars += 1;
+                            }
                         }
                     }
                 }
@@ -2127,7 +2509,7 @@ impl Game {
             self.income_t += dt;
             if self.income_t >= 10.0 {
                 self.income_t = 0.0;
-                let amt = (self.residents as u64 * price / 2).max(1);
+                let amt = ((self.residents as u64 * price / 2).max(1) as f32 * (1.0 + 0.12 * self.hero(H_QUARTER))) as u64;
                 self.coin_pile += amt;
                 self.stats.coins_earned += amt;
                 self.text(COIN_PILE + vec2(0.0, -30.0), format!("+{amt} rent"), Color::new(1.0, 0.85, 0.2, 1.0));
@@ -2149,6 +2531,7 @@ impl Game {
                 if a.respawn <= 0.0 {
                     a.alive = true;
                     a.hp = a.kind.hp();
+                    a.max_hp = a.hp;
                     let p = self.rng.in_rect(a.area);
                     a.pos = p;
                     a.vel = Vec2::ZERO;
@@ -2164,6 +2547,9 @@ impl Game {
             match a.kind {
                 Beast::Rabbit if dist < 130.0 && player_in => {
                     desired = -to_p.normalize_or_zero() * speed * 1.4;
+                }
+                Beast::Raging if dist < 420.0 && player_in => {
+                    desired = to_p.normalize_or_zero() * speed;
                 }
                 Beast::Wolf | Beast::Bear if dist < 170.0 && player_in => {
                     desired = to_p.normalize_or_zero() * speed;
@@ -2227,7 +2613,7 @@ impl Game {
                     a.attack = 0;
                     a.windup_max = match a.kind {
                         Beast::Boss | Beast::Yeti => 0.75,
-                        Beast::Bear | Beast::Moose => 0.65,
+                        Beast::Bear | Beast::Moose | Beast::Raging => 0.65,
                         _ => 0.5,
                     };
                     a.windup = a.windup_max;
@@ -2567,6 +2953,13 @@ impl Game {
         if self.cold {
             return Some(("The hearth is out! Bring logs!".into(), HEARTH));
         }
+        if self.hunt.active > 0.0 {
+            if let Some(b) = self.hunt.bear {
+                if self.animals[b].alive {
+                    return Some(("Bear Hunt! Hit the Raging Bear".into(), self.animals[b].pos));
+                }
+            }
+        }
         let following = self.strangers.iter().filter(|s| s.state == StrState::Following).count();
         if following > 0 {
             let who = if following == 1 { "the survivor".to_string() } else { format!("{following} survivors") };
@@ -2677,6 +3070,10 @@ impl Game {
         }
         let t = &self.tut;
         s.push_str(&format!("camp {}\n", self.camp));
+        s.push_str(&format!("stars {}\n", self.stars));
+        let h = &self.heroes;
+        s.push_str(&format!("heroes {} {} {} {} {} {}\n", h[0], h[1], h[2], h[3], h[4], h[5]));
+        s.push_str(&format!("daily {} {}\n", self.daily_day, self.daily_streak));
         s.push_str(&format!("tut {} {} {} {} {}\n", t.fed_hearth as u8, t.cooked as u8, t.served as u8, t.got_coins as u8, t.bought as u8));
         s
     }
@@ -2741,6 +3138,16 @@ impl Game {
                 Some("grill") => grills.push((num(1) as usize, num(2) as u32, num(3) as u32)),
                 Some("camp") => {
                     g.camp = num(1) as u32;
+                }
+                Some("stars") => g.stars = num(1) as u64,
+                Some("heroes") => {
+                    for k in 0..6 {
+                        g.heroes[k] = (num(k + 1) as u8).min(HERO_MAX);
+                    }
+                }
+                Some("daily") => {
+                    g.daily_day = num(1) as i64;
+                    g.daily_streak = (num(2) as u8).min(7);
                 }
                 Some("tut") => {
                     g.tut.fed_hearth = num(1) > 0.0;
@@ -3219,6 +3626,83 @@ mod tests {
     fn lakes_are_clear_of_trees_and_rocks() {
         let g = Game::new(20261128);
         assert!(g.nodes.iter().all(|n| !on_lake(n.pos, 20.0)));
+    }
+
+    #[test]
+    fn heroes_cost_stars_and_boost_the_camp() {
+        let mut g = Game::new(41);
+        let base = g.price();
+        assert!(!g.upgrade_hero(H_TRADER), "no stars, no hero");
+        g.stars = 1000;
+        assert!(g.upgrade_hero(H_TRADER));
+        assert_eq!(g.heroes[H_TRADER], 1);
+        for _ in 0..10 {
+            g.upgrade_hero(H_TRADER);
+        }
+        assert_eq!(g.heroes[H_TRADER], HERO_MAX);
+        assert!(g.hero_cost(H_TRADER).is_none());
+        assert!(g.price() > base);
+        let ct = g.cook_time();
+        g.upgrade_hero(H_COOK);
+        assert!(g.cook_time() < ct);
+        let back = Game::load(&g.to_save(), 41).unwrap();
+        assert_eq!(back.heroes, g.heroes);
+        assert_eq!(back.stars, g.stars);
+    }
+
+    #[test]
+    fn daily_calendar_streaks_and_resets() {
+        let mut g = Game::new(42);
+        assert_eq!(g.claim_daily(20000), Some(0));
+        assert_eq!(g.claim_daily(20000), None, "once per day");
+        assert_eq!(g.claim_daily(20001), Some(1), "next day continues the streak");
+        assert_eq!(g.claim_daily(20002), Some(2));
+        assert!(g.boosts.iter().all(|b| *b > 0.0), "day 3 gives every boost");
+        assert_eq!(g.claim_daily(20005), Some(0), "a missed day resets the streak");
+        let stars = g.stars;
+        g.daily_streak = 6;
+        g.daily_day = 20009;
+        assert_eq!(g.claim_daily(20010), Some(6));
+        assert!(g.stars >= stars + 25);
+    }
+
+    #[test]
+    fn bear_hunt_rewards_tiers() {
+        let mut g = Game::new(43);
+        g.tut.bought = true;
+        g.hearth.level = 3;
+        g.hunt.t = 0.01;
+        g.update(&Input::default(), 1.0 / 30.0);
+        assert!(g.hunt.active > 0.0, "hunt started");
+        let b = g.hunt.bear.unwrap();
+        assert_eq!(g.animals[b].kind, Beast::Raging);
+        let hp = g.hunt.max;
+        g.hit_animal(b, hp * 0.6, g.animals[b].pos + vec2(10.0, 0.0));
+        assert_eq!(g.hunt_tier(), 2);
+        let (stars, coins) = (g.stars, g.coins);
+        g.hunt.active = 0.01;
+        g.update(&Input::default(), 1.0 / 30.0);
+        assert_eq!(g.hunt.active, 0.0);
+        assert!(g.stars > stars && g.coins > coins);
+        assert!(!g.animals[b].alive);
+    }
+
+    #[test]
+    fn vips_pay_triple_and_orbs_boost() {
+        let mut g = Game::new(44);
+        g.survivors.clear();
+        g.spawn_t = 999.0;
+        g.counter_meat = 10;
+        g.survivors.push(Survivor { pos: QUEUE0, target: QUEUE0, state: SState::Queue, want: 1, got: 0, warmth: 1.0, coat: 0, t: 0.0, walk_t: 0.0, face: -1.0, gone: false, frozen_once: false, vip: true });
+        let price = g.price();
+        for _ in 0..10 {
+            g.update(&Input::default(), 1.0 / 30.0);
+        }
+        assert_eq!(g.coin_pile, price * 3);
+        let speed = g.speed();
+        g.orbs.push(Orb { pos: g.player.pos + vec2(5.0, 0.0), kind: Boost::Speed, t: 0.0 });
+        g.update(&Input::default(), 1.0 / 30.0);
+        assert!(g.speed() > speed);
     }
 
     #[test]

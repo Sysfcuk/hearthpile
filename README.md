@@ -30,6 +30,16 @@ Other features:
 * **Husky pup:** an unlock that heels beside you and fetches loose items into your stack.
 * **Fisher helpers** work the ice holes and bring fish to the grills.
 * No caps on the grills or the cooked-meat table: build a meat mountain.
+* **Heroes:** recruit and level six camp heroes with Stars. Greta the cook, Pip the trader,
+  Sven the stoker, Juno the woodsman, Nadia the tracker and Bram the quartermaster each boost
+  one part of the camp and stand at their stations.
+* **Stars:** a second currency earned from quests, rescues, crates, bosses, VIP customers,
+  hearth levels, Bear Hunts and daily gifts.
+* **Bear Hunt:** every ~10 minutes a Raging Bear charges the trap. You (and your hunters)
+  have 60 seconds, and the reward tier scales with the damage you deal.
+* **Daily gifts:** a 7-day login calendar with coins, Stars and boost bundles.
+* **VIP customers** in gold coats pay triple. **Boost orbs** (speed, magnet, double coins)
+  appear around camp.
 * The camp grows lanterns, banners, barrels and snowmen as the hearth levels up. Shadows follow
   the sun, the aurora comes out at night, and boots and axes change look as you upgrade them.
 
@@ -69,7 +79,7 @@ cargo run --release              # desktop window
 python -m http.server -d web     # then open http://localhost:8000
 ```
 Dev keys in-game: `B` autopilot, `F` fast-forward, `G` +20k coins and +1 hearth level,
-`J` jump to the Thaw. `python scripts/make_icons.py` regenerates the app icons.
+`J` jump to the Thaw, `H` start a Bear Hunt. `python scripts/make_icons.py` regenerates the app icons.
 
 ## Credits & licences
 * Code: MIT (see `LICENSE`).
