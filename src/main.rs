@@ -1,6 +1,7 @@
 //! Hearthpile — stack it, burn it, survive.
 
 mod art;
+mod fort;
 mod gfx;
 mod platform;
 mod render;
@@ -201,6 +202,7 @@ fn gifts_panel(r: &Renderer, g: &mut Game, pressed: Option<Vec2>, down: Option<V
 enum Screen {
     Title,
     Play,
+    Fort,
 }
 
 struct Pointer {
@@ -425,6 +427,9 @@ async fn main() {
     let mut moved_once = game.time > 30.0;
     let mut menu = false;
     let mut panel: Option<Panel> = None;
+    let mut fortg: Option<fort::Fort> = None;
+    let mut fort_menu = false;
+    let mut enter_fort = false;
     let mut confirm_reset = 0.0f32;
     let mut save_t = 0.0;
     let mut title_t = 0.0f32;
@@ -528,7 +533,9 @@ async fn main() {
                 let sh = screen_height();
                 let hub_heroes = vec2(10.0 * u + 30.0 * u, sh - 250.0 * u);
                 let hub_gifts = vec2(10.0 * u + 30.0 * u, sh - 185.0 * u);
-                let on_hub = |p: Vec2| p.distance(hub_heroes) < 32.0 * u || p.distance(hub_gifts) < 32.0 * u;
+                let hub_fort = vec2(10.0 * u + 30.0 * u, sh - 315.0 * u);
+                let fort_open = game.hearth.level >= 2;
+                let on_hub = |p: Vec2| p.distance(hub_heroes) < 32.0 * u || p.distance(hub_gifts) < 32.0 * u || (fort_open && p.distance(hub_fort) < 32.0 * u);
                 if panel.is_some() {
                     stick_press = None;
                 } else if !menu {
@@ -616,6 +623,20 @@ async fn main() {
                         gfx::ball(c + vec2(r * 0.25, -r * 0.7), r * 0.28, r * 0.2, art::GOLD);
                     }) {
                         panel = Some(Panel::Gifts);
+                    }
+                    if fort_open {
+                        let fresh = game.fort_best == 0;
+                        if hub_button(&renderer, hub_fort, "FORT", fresh, press, |c, r| {
+                            gfx::rect(c.x - r * 0.8, c.y - r * 0.3, r * 1.6, r * 0.95, Color::new(0.62, 0.66, 0.74, 1.0));
+                            for k in 0..4 {
+                                let x = c.x - r * 0.8 + k as f32 * r * 0.47;
+                                gfx::rect(x, c.y - r * 0.55, r * 0.28, r * 0.3, Color::new(0.62, 0.66, 0.74, 1.0));
+                            }
+                            gfx::rect(c.x - r * 0.2, c.y + r * 0.15, r * 0.4, r * 0.5, Color::new(0.3, 0.2, 0.12, 1.0));
+                            gfx::tri(c + vec2(r * 0.1, -r * 0.55), c + vec2(r * 0.1, -r * 1.1), c + vec2(r * 0.6, -r * 0.85), Color::new(0.9, 0.25, 0.2, 1.0));
+                        }) {
+                            enter_fort = true;
+                        }
                     }
                 }
                 renderer.draw_joystick(stick.vis_origin, stick.vis_knob, stick.alpha, stick.active);
@@ -766,6 +787,146 @@ async fn main() {
                         welcome = None;
                         platform::save(&save_text(&game, &settings));
                     }
+                }
+                if enter_fort {
+                    enter_fort = false;
+                    platform::save(&save_text(&game, &settings));
+                    let seed = (get_time() * 1000.0) as u64 ^ game.stats.kills;
+                    let f = fort::Fort::new(seed, game.cap().min(60), game.speed(), game.axe_lv);
+                    renderer.cam = f.player.pos;
+                    renderer.fade = 1.0;
+                    fortg = Some(f);
+                    fort_menu = false;
+                    stick = Stick::new();
+                    screen = Screen::Fort;
+                }
+            }
+            Screen::Fort => {
+                let (sw, sh, u) = (screen_width(), screen_height(), renderer.u);
+                let Some(f) = fortg.as_mut() else {
+                    screen = Screen::Play;
+                    next_frame().await;
+                    continue;
+                };
+                let gear = Rect::new(sw - 46.0 * u - 10.0 * u, 10.0 * u, 46.0 * u, 36.0 * u);
+                let playing = f.state == fort::FortState::Playing;
+                // "start the wave now" button during breaks
+                let early = Rect::new(sw - 150.0 * u, sh - 210.0 * u, 140.0 * u, 44.0 * u);
+                let can_early = playing && !f.wave_active() && f.break_t > 3.0;
+                let mut stick_press = ptr.pressed;
+                if let Some(p) = ptr.pressed {
+                    if gear.contains(p) && playing {
+                        fort_menu = !fort_menu;
+                        stick_press = None;
+                    }
+                    if can_early && !fort_menu && early.contains(p) {
+                        f.start_wave();
+                        stick_press = None;
+                    }
+                }
+                let mut dir = keyboard_dir();
+                let active = playing && !fort_menu;
+                let sv = stick.update(if active { stick_press } else { None }, ptr.down, active, dt, u);
+                if sv != Vec2::ZERO {
+                    dir = sv;
+                }
+                // dev keys in the fort: G = supplies, F = fast-forward
+                if is_key_pressed(KeyCode::G) {
+                    for _ in 0..40 {
+                        f.player.stack.push(sim::Item::Log);
+                    }
+                    for _ in 0..15 {
+                        f.player.stack.push(sim::Item::Raw);
+                    }
+                }
+                if is_key_pressed(KeyCode::F) {
+                    fast = !fast;
+                }
+                if active {
+                    let steps = if fast { 12 } else { 1 };
+                    for _ in 0..steps {
+                        f.update(dir, if fast { 1.0 / 30.0 } else { dt });
+                    }
+                }
+                for s in f.sounds.drain(..) {
+                    if let Some(sfx) = sfx.as_mut() {
+                        sfx.play(s, now);
+                    }
+                }
+                renderer.consume(std::mem::take(&mut f.fx));
+                renderer.update_fort(f, dt);
+                renderer.render_fort(f);
+                renderer.draw_fort_overlay(f);
+                renderer.draw_fort_weather();
+                renderer.draw_fort_hud(f);
+                renderer.draw_joystick(stick.vis_origin, stick.vis_knob, stick.alpha, stick.active);
+                if can_early && !fort_menu {
+                    button(&renderer, early, "START WAVE", Color::new(0.85, 0.3, 0.25, 1.0), None, ptr.down);
+                }
+                pill(gear.x, gear.y, gear.w, gear.h);
+                gfx::rrect(gear.x + gear.w / 2.0 - 7.0 * u, gear.y + gear.h / 2.0 - 8.0 * u, 5.0 * u, 16.0 * u, 2.0 * u, WHITE, Color::new(0.8, 0.85, 0.95, 1.0));
+                gfx::rrect(gear.x + gear.w / 2.0 + 2.0 * u, gear.y + gear.h / 2.0 - 8.0 * u, 5.0 * u, 16.0 * u, 2.0 * u, WHITE, Color::new(0.8, 0.85, 0.95, 1.0));
+                let mut leave = false;
+                if fort_menu && playing {
+                    gfx::rect_v(0.0, 0.0, sw, sh, Color::new(0.03, 0.05, 0.14, 0.75), Color::new(0.03, 0.05, 0.14, 0.6));
+                    let pw = (300.0 * u).min(sw - 24.0);
+                    let px = sw / 2.0 - pw / 2.0;
+                    let y = sh * 0.32;
+                    renderer.text("FORT PAUSED", sw / 2.0, y, 30.0 * u, Color::new(1.0, 0.86, 0.35, 1.0), 0.5, true);
+                    renderer.text(&format!("Retreating keeps rewards for {} waves", f.cleared()), sw / 2.0, y + 34.0 * u, 13.0 * u, WHITE, 0.5, false);
+                    let press = ptr.pressed.filter(|p| !gear.contains(*p));
+                    if button(&renderer, Rect::new(px, y + 60.0 * u, pw, 50.0 * u), "RESUME", Color::new(0.2, 0.62, 0.35, 1.0), press, ptr.down) {
+                        fort_menu = false;
+                    }
+                    if button(&renderer, Rect::new(px, y + 124.0 * u, pw, 50.0 * u), "RETREAT", Color::new(0.70, 0.22, 0.2, 1.0), press, ptr.down) {
+                        f.state = fort::FortState::Lost;
+                        fort_menu = false;
+                    }
+                }
+                if !playing {
+                    // results
+                    gfx::rect_v(0.0, 0.0, sw, sh, Color::new(0.03, 0.05, 0.14, 0.72), Color::new(0.03, 0.05, 0.14, 0.55));
+                    let won = f.state == fort::FortState::Won;
+                    let cleared = f.cleared();
+                    let first_win = won && game.fort_wins == 0;
+                    let stars = f.reward_stars() + if first_win { 15 } else { 0 };
+                    let coins = game.price() * 25 * cleared as u64;
+                    let w = (330.0 * u).min(sw - 24.0);
+                    let h = 330.0 * u;
+                    let x = sw / 2.0 - w / 2.0;
+                    let y0 = sh * 0.22;
+                    gfx::rrect(x - 3.0 * u, y0 - 3.0 * u, w + 6.0 * u, h + 6.0 * u, 24.0 * u, Color::new(1.0, 0.85, 0.4, 1.0), Color::new(0.85, 0.5, 0.12, 1.0));
+                    gfx::rrect(x, y0, w, h, 22.0 * u, Color::new(0.18, 0.26, 0.52, 1.0), Color::new(0.07, 0.10, 0.25, 1.0));
+                    let title = if won { "FORT DEFENDED!" } else { "FORT FALLEN" };
+                    renderer.text(title, sw / 2.0, y0 + 36.0 * u, 28.0 * u, if won { Color::new(1.0, 0.88, 0.35, 1.0) } else { Color::new(1.0, 0.55, 0.45, 1.0) }, 0.5, true);
+                    renderer.text(&format!("Waves survived: {cleared}/{}   Bears: {}", fort::WAVES, f.kills), sw / 2.0, y0 + 74.0 * u, 14.0 * u, WHITE, 0.5, false);
+                    let best = game.fort_best.max(cleared);
+                    renderer.text(&format!("Best: wave {best}"), sw / 2.0, y0 + 96.0 * u, 13.0 * u, Color::new(0.8, 0.88, 1.0, 1.0), 0.5, false);
+                    art::star_icon(vec2(sw / 2.0 - 70.0 * u, y0 + 146.0 * u), 18.0 * u, art::GOLD);
+                    renderer.text(&format!("+{stars}"), sw / 2.0 - 45.0 * u, y0 + 146.0 * u, 26.0 * u, art::GOLD_LIGHT, 0.0, true);
+                    art::coin_icon(vec2(sw / 2.0 - 70.0 * u, y0 + 190.0 * u), 15.0 * u);
+                    renderer.text(&format!("+{}", render::fmt_num(coins)), sw / 2.0 - 45.0 * u, y0 + 190.0 * u, 24.0 * u, art::GOLD_LIGHT, 0.0, true);
+                    if first_win {
+                        renderer.text("First victory bonus included!", sw / 2.0, y0 + 222.0 * u, 12.0 * u, Color::new(0.6, 1.0, 0.6, 1.0), 0.5, false);
+                    }
+                    let br = Rect::new(sw / 2.0 - 120.0 * u, y0 + h - 76.0 * u, 240.0 * u, 56.0 * u);
+                    if button(&renderer, br, "RETURN TO CAMP", Color::new(0.98, 0.5, 0.14, 1.0), ptr.pressed, ptr.down) || is_key_pressed(KeyCode::Enter) {
+                        game.stars += stars;
+                        game.coins += coins;
+                        game.fort_best = best;
+                        if won {
+                            game.fort_wins += 1;
+                        }
+                        leave = true;
+                    }
+                }
+                if leave {
+                    fortg = None;
+                    screen = Screen::Play;
+                    renderer.reset_for(&game);
+                    renderer.coin_burst(vec2(screen_width() / 2.0, screen_height() / 2.0), 24);
+                    stick = Stick::new();
+                    platform::save(&save_text(&game, &settings));
                 }
             }
         }

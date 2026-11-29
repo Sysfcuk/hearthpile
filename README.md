@@ -38,6 +38,12 @@ Other features:
 * **Bear Hunt:** every ~10 minutes a Raging Bear charges the trap. You (and your hunters)
   have 60 seconds, and the reward tier scales with the damage you deal.
 * **Daily gifts:** a 7-day login calendar with coins, Stars and boost bundles.
+* **Frost Fort**, a second game inside the game (FORT button, from hearth level 2): a wave-defence
+  mode inspired by the fortress version of the survival ads. Chop wood to build **watchtowers**
+  that shoot polar bears automatically and **barricades** across the lanes. Hunt bears for meat
+  and feed it to the **Keep** to repair it and level it up (more health, a sharper axe and a
+  soldier per level). Survive 10 waves (lanes open over time, Big Bears from wave 4, a Giant on
+  wave 10) for Stars and coins in your camp.
 * **VIP customers** in gold coats pay triple. **Boost orbs** (speed, magnet, double coins)
   appear around camp.
 * The camp grows lanterns, banners, barrels and snowmen as the hearth levels up. Shadows follow
@@ -79,7 +85,7 @@ cargo run --release              # desktop window
 python -m http.server -d web     # then open http://localhost:8000
 ```
 Dev keys in-game: `B` autopilot, `F` fast-forward, `G` +20k coins and +1 hearth level,
-`J` jump to the Thaw, `H` start a Bear Hunt. `python scripts/make_icons.py` regenerates the app icons.
+`J` jump to the Thaw, `H` start a Bear Hunt. In the fort: `G` supplies, `F` fast-forward. `python scripts/make_icons.py` regenerates the app icons.
 
 ## Credits & licences
 * Code: MIT (see `LICENSE`).

@@ -743,6 +743,7 @@ pub enum Snd {
     Splash,
     Step,
     Bark,
+    Arrow,
 }
 
 pub enum Fx {
@@ -905,6 +906,9 @@ pub struct Game {
     pub crates: Vec<Crate>,
     pub crate_t: f32,
     pub quests: Vec<Quest>,
+    /// Frost Fort records: best wave survived and number of victories.
+    pub fort_best: u32,
+    pub fort_wins: u32,
     pub pet: Option<Pet>,
     /// Second currency, earned from goals and events; spent on heroes.
     pub stars: u64,
@@ -1062,6 +1066,8 @@ impl Game {
             crates: Vec::new(),
             crate_t: 60.0,
             quests: Vec::new(),
+            fort_best: 0,
+            fort_wins: 0,
             pet: None,
             stars: 0,
             heroes: [0; 6],
@@ -3071,6 +3077,7 @@ impl Game {
         let t = &self.tut;
         s.push_str(&format!("camp {}\n", self.camp));
         s.push_str(&format!("stars {}\n", self.stars));
+        s.push_str(&format!("fort {} {}\n", self.fort_best, self.fort_wins));
         let h = &self.heroes;
         s.push_str(&format!("heroes {} {} {} {} {} {}\n", h[0], h[1], h[2], h[3], h[4], h[5]));
         s.push_str(&format!("daily {} {}\n", self.daily_day, self.daily_streak));
@@ -3140,6 +3147,10 @@ impl Game {
                     g.camp = num(1) as u32;
                 }
                 Some("stars") => g.stars = num(1) as u64,
+                Some("fort") => {
+                    g.fort_best = num(1) as u32;
+                    g.fort_wins = num(2) as u32;
+                }
                 Some("heroes") => {
                     for k in 0..6 {
                         g.heroes[k] = (num(k + 1) as u8).min(HERO_MAX);

@@ -343,6 +343,7 @@ pub struct Sfx {
     steps: Vec<Sound>,
     step_i: usize,
     bark: Sound,
+    arrow: Sound,
     last: [f64; 24],
     pub muted: bool,
 }
@@ -459,6 +460,10 @@ impl Sfx {
             tone(&mut bark, i as f32 * 0.16, 0.11, *f0 * 2.0, *f0 * 1.3, 0.15, 0, 7.0);
             noise(&mut bark, i as f32 * 0.16, 0.05, 0.12, 0.4, 8.0, 7 + i as u32);
         }
+        // arrow: airy "thwip"
+        let mut arrow = buf(0.14);
+        noise(&mut arrow, 0.0, 0.12, 0.35, 0.65, 6.0, 211);
+        tone(&mut arrow, 0.0, 0.08, 1800.0, 700.0, 0.12, 0, 8.0);
         let mut roar = buf(0.9);
         noise(&mut roar, 0.0, 0.9, 0.5, 0.06, 2.5, 41);
         tone(&mut roar, 0.0, 0.85, 95.0, 60.0, 0.45, 2, 2.0);
@@ -509,6 +514,7 @@ impl Sfx {
             steps,
             step_i: 0,
             bark: snd(bark).await,
+            arrow: snd(arrow).await,
             last: [0.0; 24],
             muted: false,
         }
@@ -555,6 +561,7 @@ impl Sfx {
             Snd::Splash => (17, 0.2, 0.55),
             Snd::Step => (18, 0.09, 0.22),
             Snd::Bark => (19, 0.3, 0.5),
+            Snd::Arrow => (20, 0.08, 0.3),
         };
         if now - self.last[slot] < gap {
             return;
@@ -584,6 +591,7 @@ impl Sfx {
                 &self.steps[self.step_i]
             }
             Snd::Bark => &self.bark,
+            Snd::Arrow => &self.arrow,
         };
         play_sound(sound, PlaySoundParams { looped: false, volume: vol });
     }

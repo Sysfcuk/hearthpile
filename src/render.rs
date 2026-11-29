@@ -12,6 +12,8 @@ use crate::sim::*;
 use macroquad::prelude::*;
 use std::collections::VecDeque;
 
+mod fort_view;
+
 pub fn fmt_num(n: u64) -> String {
     if n < 10_000 {
         format!("{n}")
@@ -657,6 +659,14 @@ impl Renderer {
                 self.spawn(p);
             }
         }
+        self.tick_fx(dt, g.blizzard.active > 0.0);
+        if g.thaw {
+            self.thaw_t = (self.thaw_t + dt / 6.0).min(1.0);
+        }
+    }
+
+    /// Particles, floating texts, rings, toasts and snowfall (shared by both game modes).
+    fn tick_fx(&mut self, dt: f32, blizzard: bool) {
         for p in &mut self.particles {
             p.life += dt;
             p.pos += p.vel * dt;
@@ -682,16 +692,13 @@ impl Renderer {
             }
         }
         // snowfall
-        let bl = g.blizzard.active > 0.0;
+        let bl = blizzard;
         let wind = if bl { 0.55 } else { 0.06 };
         for f in self.flakes.iter_mut().chain(self.near.iter_mut()) {
             f.p.y += f.v * dt * if bl { 0.6 } else { 0.08 } * (1.0 + f.r * 0.05);
             f.p.x += (wind + (self.t * 1.3 + f.ph).sin() * 0.02) * dt * f.v;
             f.p.y = f.p.y.rem_euclid(1.0);
             f.p.x = f.p.x.rem_euclid(1.0);
-        }
-        if g.thaw {
-            self.thaw_t = (self.thaw_t + dt / 6.0).min(1.0);
         }
     }
 
@@ -742,28 +749,29 @@ impl Renderer {
 
     /// Run the full lit frame: scene -> light map -> composite to screen.
     pub fn render(&mut self, g: &Game) {
+        let bl = g.blizzard.active > 0.0;
+        let sat = if g.cold { 0.8 } else { 1.06 + self.thaw_t * 0.08 };
+        let vig = 0.55 + self.night * 0.35;
+        let tint = if bl { [0.92, 0.95, 1.0, 0.18] } else { [1.0, 1.0, 1.0, 0.0] };
+        let amb = self.ambient(g);
+        self.frame(amb, sat, vig, tint, |r| r.draw_world(g), |r| r.queue_lights(g));
+    }
+
+    /// Generic lit frame used by both game modes.
+    fn frame(&mut self, amb: Color, sat: f32, vig: f32, tint: [f32; 4], scene_fn: impl FnOnce(&mut Renderer), lights_fn: impl FnOnce(&Renderer)) {
         self.ensure_targets();
         let scene = self.scene_rt.clone().unwrap();
         let light = self.light_rt.clone().unwrap();
         set_camera(&self.rt_camera(&scene));
         clear_background(Color::new(0.55, 0.66, 0.82, 1.0));
-        self.draw_world(g);
+        scene_fn(self);
         gfx::flush_glows();
-
-        // light map
         set_camera(&self.rt_camera(&light));
-        let amb = self.ambient(g);
         clear_background(Color::new(amb.r * 0.5, amb.g * 0.5, amb.b * 0.5, 1.0));
-        self.queue_lights(g);
+        lights_fn(self);
         gfx::flush_lights(1.0);
-
-        // composite
         set_default_camera();
-        let bl = g.blizzard.active > 0.0;
-        let sat = if g.cold { 0.8 } else { 1.06 + self.thaw_t * 0.08 };
         let contrast = 1.05;
-        let vig = 0.55 + self.night * 0.35;
-        let tint = if bl { [0.92, 0.95, 1.0, 0.18] } else { [1.0, 1.0, 1.0, 0.0] };
         gfx::with_mats(|m| {
             gl_use_material(&m.composite);
             m.composite.set_texture("light", light.texture.clone());
@@ -1764,8 +1772,12 @@ impl Renderer {
     }
 
     pub fn draw_weather(&self, g: &Game) {
+        self.draw_snow(g.blizzard.active > 0.0, g.cold);
+    }
+
+    fn draw_snow(&self, blizzard: bool, cold: bool) {
         // aurora: slow ribbons of green and violet light across the night
-        if self.night > 0.1 && g.blizzard.active <= 0.0 {
+        if self.night > 0.1 && !blizzard {
             let a = self.night * 0.32;
             let t = self.t;
             let (sw, sh) = (self.sw, self.sh);
@@ -1789,7 +1801,7 @@ impl Renderer {
                 }
             });
         }
-        let bl = g.blizzard.active > 0.0;
+        let bl = blizzard;
         let n = if bl { self.flakes.len() } else { 90 };
         for f in self.flakes.iter().take(n) {
             let x = f.p.x * self.sw;
@@ -1810,7 +1822,7 @@ impl Renderer {
         if self.flash > 0.0 {
             gfx::rect(0.0, 0.0, self.sw, self.sh, Color::new(1.0, 0.95, 0.85, self.flash * 0.5));
         }
-        if g.cold {
+        if cold {
             let a = 0.35 + 0.15 * (self.t * 3.0).sin();
             let e = self.sw.max(self.sh) * 0.9;
             gfx::sprite_ring_frame(self.sw, self.sh, e, Color::new(0.75, 0.92, 1.0, a));
@@ -1982,7 +1994,12 @@ impl Renderer {
             }
         }
 
-        // toasts
+        self.draw_toasts();
+    }
+
+    fn draw_toasts(&self) {
+        let u = self.u;
+        let t = self.t;
         if let Some(to) = self.toasts.front() {
             let k = (to.t * 5.0).min(1.0);
             let pop = 1.0 + (1.0 - k) * 0.6 + ((to.t * 5.0).min(std::f32::consts::PI)).sin() * 0.06;
@@ -1998,7 +2015,7 @@ impl Renderer {
             let w = (tw + 60.0 * u).max(self.text_width(&to.sub, 15.0 * u) + 40.0 * u).min(self.sw - 16.0 * u);
             let cx = self.sw / 2.0;
             // light rays
-            let rays = to.title.starts_with("HEARTH") || to.title.starts_with("THE THAW") || to.title.starts_with("FROSTJAW") || to.title.starts_with("UNLOCKED");
+            let rays = ["HEARTH", "THE THAW", "FROSTJAW", "UNLOCKED", "FORT DEFENDED", "KEEP LEVEL", "THE GIANT"].iter().any(|p| to.title.starts_with(p));
             if rays {
                 let rr = 190.0 * u * k;
                 for i in 0..12 {

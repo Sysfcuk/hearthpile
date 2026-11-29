@@ -1342,3 +1342,169 @@ pub fn crown(c: Vec2, s: f32) {
     }
     gfx::disc(base + vec2(0.0, -1.0) * s, 1.4 * s, 1.4 * s, rgb(0.9, 0.2, 0.3));
 }
+
+// ───────────── Frost Fort ─────────────
+
+/// Polar bear for the fort (scale `k`).
+pub fn polar_bear(o: Vec2, s: f32, k: f32, face: f32, walk_t: f32, moving: bool, flash: f32, swipe: f32, t: f32) {
+    let f = face;
+    let s2 = s * k;
+    let fl = |c: Color| mix(c, WHITE, flash * 0.9);
+    let leg = |ph: f32| if moving { (walk_t + ph).sin() * 3.0 } else { 0.0 };
+    let lunge = swipe * 10.0 * f;
+    let o = vec2(o.x + lunge * s, o.y);
+    let breathe = 1.0 + (t * 2.5 + o.x * 0.05).sin() * 0.02;
+    shadow(o, s2, 30.0, 9.0);
+    let fur = fl(rgb(0.96, 0.97, 1.0));
+    let dark = fl(rgb(0.74, 0.80, 0.92));
+    for (kx, ph) in [(-16.0, 0.0), (-8.0, 3.1), (9.0, 1.5), (17.0, 4.6)] {
+        ball(o, s2, kx * f, -6.0 + leg(ph).min(0.0), 5.6, 7.2, dark);
+    }
+    ball(o, s2, -1.5 * f, -23.0, 27.0 * breathe, 16.5, fur);
+    ball(o, s2, 23.0 * f, -30.0, 11.0, 10.5, fur);
+    ball(o, s2, 18.0 * f, -40.0, 3.8, 3.6, dark);
+    ball(o, s2, 31.0 * f, -27.0, 6.2, 4.6, fl(rgb(0.88, 0.90, 0.96)));
+    ball(o, s2, 36.0 * f, -28.0, 2.3, 2.0, INK);
+    circ(o, s2, 26.0 * f, -33.0, 1.7, INK);
+    if swipe > 0.0 {
+        for i in 0..3 {
+            let y = -30.0 + i as f32 * 6.0;
+            line(o, s2, 34.0 * f, y, 46.0 * f, y + 7.0, 1.8, alpha(WHITE, swipe));
+        }
+    }
+}
+
+/// The Keep at the heart of the fort.
+pub fn keep(o: Vec2, s: f32, level: u8, flash: f32, t: f32) {
+    let lv = level as f32;
+    shadow(o, s, 74.0, 26.0);
+    gfx::poly_g(at(o, s, 0.0, -6.0), 8, 68.0 * s, 36.0 * s, 22.5, STONE_LIGHT, darken(STONE, 0.75));
+    let post = |o: Vec2, a: f32| {
+        let x = a.cos() * 58.0;
+        let y = -8.0 + a.sin() * 30.0;
+        recth(o, s, x - 4.0, y - 28.0, 8.0, 28.0, BARK_DARK, BARK_LIGHT);
+        tri(o, s, (x - 4.0, y - 28.0), (x + 4.0, y - 28.0), (x, y - 35.0), BARK_LIGHT);
+        if level >= 3 {
+            rect(o, s, x - 4.0, y - 18.0, 8.0, 2.0, rgb(0.3, 0.3, 0.36));
+        }
+    };
+    for i in 0..18 {
+        let a = std::f32::consts::PI + i as f32 / 18.0 * std::f32::consts::PI;
+        post(o, a);
+    }
+    let wall_top = if level >= 2 { STONE_LIGHT } else { BARK_LIGHT };
+    let wall_bot = if level >= 2 { darken(STONE, 0.8) } else { BARK_DARK };
+    rectv(o, s, -34.0, -52.0, 68.0, 40.0, wall_top, wall_bot);
+    rectv(o, s, -8.0, -32.0, 16.0, 20.0, rgb(0.32, 0.20, 0.12), rgb(0.18, 0.10, 0.06));
+    let glow = 0.85 + 0.15 * (t * 7.0).sin();
+    rectv(o, s, -26.0, -44.0, 12.0, 10.0, rgb(1.0, 0.9 * glow, 0.5), rgb(1.0, 0.6, 0.2));
+    rectv(o, s, 14.0, -44.0, 12.0, 10.0, rgb(1.0, 0.9 * glow, 0.5), rgb(1.0, 0.6, 0.2));
+    let roof = match level {
+        1 => rgb(0.55, 0.30, 0.20),
+        2 => rgb(0.30, 0.40, 0.65),
+        3 => rgb(0.55, 0.22, 0.28),
+        _ => rgb(0.80, 0.62, 0.18),
+    };
+    tri3(o, s, (-44.0, -50.0), (0.0, -50.0), (0.0, -86.0), darken(roof, 0.6), darken(roof, 0.75), darken(roof, 0.9));
+    tri3(o, s, (0.0, -50.0), (44.0, -50.0), (0.0, -86.0), roof, lighten(roof, 0.1), lighten(roof, 0.2));
+    tri3(o, s, (-24.0, -66.0), (24.0, -66.0), (0.0, -87.0), SNOW_SHADE, SNOW_LIT, SNOW_LIT);
+    rect(o, s, -6.0, -98.0, 12.0, 10.0, rgb(0.3, 0.3, 0.35));
+    let fl = (t * 9.0).sin();
+    gfx::flame(at(o, s, 0.0, -98.0), at(o, s, fl * 2.0, -118.0 - fl * 3.0), 6.0 * s, FIRE_MID, FIRE_OUT);
+    gfx::glow(at(o, s, 0.0, -104.0), 30.0 * s, Color::new(1.0, 0.55, 0.15, 0.45));
+    for k in 0..(level as usize).min(4) {
+        let x = -30.0 + k as f32 * 20.0;
+        let c = [rgb(0.85, 0.22, 0.2), rgb(0.22, 0.45, 0.85), rgb(0.95, 0.75, 0.2), rgb(0.35, 0.7, 0.4)][k];
+        line(o, s, x, -52.0, x, -76.0 - lv, 1.2, rgb(0.35, 0.35, 0.4));
+        let w = (t * 4.0 + k as f32).sin() * 1.5;
+        tri(o, s, (x, -76.0 - lv), (x + 10.0, -72.0 - lv + w), (x, -68.0 - lv), c);
+    }
+    for i in 0..18 {
+        let a = i as f32 / 18.0 * std::f32::consts::PI;
+        post(o, a);
+    }
+    if flash > 0.0 {
+        gfx::soft(at(o, s, 0.0, -40.0), 80.0 * s, 60.0 * s, Color::new(1.0, 0.2, 0.15, 0.35 * flash));
+    }
+}
+
+/// Watchtower that shoots arrows at bears.
+pub fn watchtower(o: Vec2, s: f32, level: u8, aim: Vec2, recoil: f32, t: f32) {
+    let lv = level.max(1) as f32;
+    let h = 58.0 + 8.0 * lv;
+    shadow(o, s, 26.0, 9.0);
+    let (wood_l, wood_d) = if level >= 3 { (STONE_LIGHT, darken(STONE, 0.7)) } else { (BARK_LIGHT, BARK_DARK) };
+    for (x0, x1) in [(-16.0, -10.0), (16.0, 10.0)] {
+        line(o, s, x0, 0.0, x1, -h, 4.5, wood_d);
+        line(o, s, x0 * 0.6, 2.0, x1 * 0.6, -h, 3.5, wood_l);
+    }
+    line(o, s, -14.0, -h * 0.35, 13.0, -h * 0.7, 2.0, wood_d);
+    line(o, s, 14.0, -h * 0.35, -13.0, -h * 0.7, 2.0, wood_d);
+    rectv(o, s, -20.0, -h - 6.0, 40.0, 8.0, wood_l, wood_d);
+    if level >= 2 {
+        rect(o, s, -20.0, -h - 2.5, 40.0, 1.5, rgb(0.30, 0.30, 0.36));
+    }
+    let a = aim.normalize_or_zero();
+    let face = if a.x < 0.0 { -1.0 } else { 1.0 };
+    ball(o, s, 0.0, -h - 14.0, 6.5, 7.0, rgb(0.30, 0.50, 0.32));
+    ball(o, s, 0.0, -h - 24.0, 5.5, 5.5, rgb(1.0, 0.84, 0.70));
+    ball(o, s, 0.0, -h - 27.0, 5.8, 3.0, rgb(0.25, 0.4, 0.25));
+    let bow = vec2(a.x * 9.0, -h - 18.0 + a.y * 4.0) - vec2(a.x, a.y * 0.5) * recoil * 3.0;
+    gfx::arc(at(o, s, bow.x, bow.y), 6.0 * s, 1.4 * s, if face > 0.0 { -70.0 } else { 110.0 }, 140.0, BARK_LIGHT);
+    rect(o, s, -20.0, -h - 13.0, 3.0, 9.0, wood_d);
+    rect(o, s, 17.0, -h - 13.0, 3.0, 9.0, wood_d);
+    let roof = match level {
+        1 => rgb(0.55, 0.32, 0.20),
+        2 => rgb(0.70, 0.22, 0.20),
+        _ => GOLD,
+    };
+    line(o, s, -18.0, -h - 6.0, -18.0, -h - 36.0, 1.6, wood_d);
+    line(o, s, 18.0, -h - 6.0, 18.0, -h - 36.0, 1.6, wood_d);
+    tri3(o, s, (-26.0, -h - 34.0), (26.0, -h - 34.0), (0.0, -h - 52.0), darken(roof, 0.7), roof, lighten(roof, 0.25));
+    tri(o, s, (-12.0, -h - 43.0), (12.0, -h - 43.0), (0.0, -h - 53.0), SNOW);
+    let fl = (t * 10.0 + o.x).sin();
+    gfx::flame(at(o, s, 20.0, -h - 8.0), at(o, s, 20.0 + fl, -h - 18.0), 2.6 * s, FIRE_MID, FIRE_OUT);
+    gfx::glow(at(o, s, 20.0, -h - 12.0), 14.0 * s, Color::new(1.0, 0.55, 0.2, 0.4));
+}
+
+/// Barricade of sharpened logs across a lane.
+pub fn barricade(o: Vec2, s: f32, level: u8, across_x: bool, hp_frac: f32) {
+    let n = 7;
+    let lean_hurt = (1.0 - hp_frac).max(0.0);
+    for i in 0..n {
+        let k = i as f32 - (n - 1) as f32 * 0.5;
+        if hp_frac < 0.35 && i % 3 == 1 {
+            continue;
+        }
+        let (dx, dy) = if across_x { (k * 20.0, 0.0) } else { (0.0, k * 12.0) };
+        let p = at(o, s, dx, dy);
+        let tilt = if i % 2 == 0 { lean_hurt * 0.3 } else { -lean_hurt * 0.2 };
+        let hgt = 34.0 - (i % 2) as f32 * 5.0;
+        shadow(p, s, 9.0, 3.0);
+        let top = p + vec2(tilt * 30.0, -hgt) * s;
+        gfx::line(p, top, 8.0 * s, BARK_DARK);
+        gfx::line(p + vec2(-1.5, 0.0) * s, top + vec2(-1.5, 0.0) * s, 4.0 * s, BARK_LIGHT);
+        gfx::tri(top + vec2(-4.0, 0.0) * s, top + vec2(4.0, 0.0) * s, top + vec2(tilt * 10.0, -9.0) * s, WOOD_END);
+        if level >= 2 {
+            gfx::rect(p.x - 4.0 * s, p.y - 14.0 * s, 8.0 * s, 2.5 * s, rgb(0.30, 0.30, 0.36));
+        }
+        if level >= 3 {
+            gfx::poly_g(p, 6, 8.0 * s, 4.5 * s, 0.0, STONE_LIGHT, STONE);
+        }
+        gfx::ball(top + vec2(0.0, 5.0) * s, 3.5 * s, 1.5 * s, SNOW);
+    }
+}
+
+/// Rocky den where the bears come from.
+pub fn bear_den(o: Vec2, s: f32, t: f32) {
+    gfx::soft(o, 70.0 * s, 26.0 * s, SHADOW);
+    for (x, y, r) in [(-40.0, -10.0, 26.0), (38.0, -8.0, 24.0), (0.0, -26.0, 30.0), (-20.0, -36.0, 18.0), (22.0, -38.0, 17.0)] {
+        gfx::poly_g(at(o, s, x, y), 7, r * s, r * 0.8 * s, x, STONE_LIGHT, darken(STONE, 0.7));
+    }
+    ell(o, s, 0.0, -10.0, 24.0, 16.0, rgb(0.06, 0.06, 0.10));
+    let blink = if (t * 0.7 + o.x * 0.01).fract() < 0.05 { 1.0 } else { 0.0 };
+    for x in [-6.0, 6.0] {
+        circ(o, s, x, -12.0, 1.6 * (1.0 - blink), rgb(1.0, 0.3, 0.2));
+    }
+    ball(o, s, 0.0, -50.0, 30.0, 8.0, SNOW);
+}
