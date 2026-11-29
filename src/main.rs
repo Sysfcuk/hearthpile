@@ -36,15 +36,36 @@ struct Pointer {
     down: Option<Vec2>,
 }
 
-fn read_pointer() -> Pointer {
+/// Reads touch (or mouse) input in logical screen points.
+///
+/// Two mobile pitfalls are handled here:
+/// * the web loader reports touches in *physical* pixels (multiplied by the
+///   device pixel ratio) while everything is drawn in logical points, so taps
+///   on phones landed 2-3x too far from the top-left; we divide it back out.
+/// * a quick tap can begin and end between two frames, so we only ever see it
+///   as "ended"; a touch we never saw start is treated as a press.
+fn read_pointer(seen: &mut Vec<u64>) -> Pointer {
     let ts = touches();
+    let dpi = screen_dpi_scale().max(0.01);
     if let Some(t) = ts.first() {
-        return match t.phase {
-            TouchPhase::Started => Pointer { pressed: Some(t.position), down: Some(t.position) },
-            TouchPhase::Moved | TouchPhase::Stationary => Pointer { pressed: None, down: Some(t.position) },
-            _ => Pointer { pressed: None, down: None },
+        let pos = t.position / dpi;
+        let fresh = !seen.contains(&t.id);
+        let ptr = match t.phase {
+            TouchPhase::Started => Pointer { pressed: Some(pos), down: Some(pos) },
+            TouchPhase::Moved | TouchPhase::Stationary => Pointer { pressed: if fresh { Some(pos) } else { None }, down: Some(pos) },
+            _ => Pointer { pressed: if fresh { Some(pos) } else { None }, down: None },
         };
+        match t.phase {
+            TouchPhase::Ended | TouchPhase::Cancelled => seen.retain(|id| *id != t.id),
+            _ => {
+                if fresh {
+                    seen.push(t.id);
+                }
+            }
+        }
+        return ptr;
     }
+    seen.clear();
     let m = Vec2::from(mouse_position());
     Pointer {
         pressed: if is_mouse_button_pressed(MouseButton::Left) { Some(m) } else { None },
@@ -227,6 +248,7 @@ async fn main() {
     let mut bot = Bot::default();
     let mut screen = Screen::Title;
     let mut stick = Stick::new();
+    let mut seen_touches: Vec<u64> = Vec::new();
     // show the "drag to move" hand until the player first moves in a young game
     let mut moved_once = game.time > 30.0;
     let mut menu = false;
@@ -248,7 +270,7 @@ async fn main() {
                 s.music = settings.music;
             }
         }
-        let ptr = read_pointer();
+        let ptr = read_pointer(&mut seen_touches);
         let now = get_time();
         // ambient mix: day/night music crossfade, wind, hearth crackle by distance
         if let Some(s) = sfx.as_mut() {
